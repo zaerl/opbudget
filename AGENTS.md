@@ -1,0 +1,70 @@
+# opbudget
+
+Go library for resource budgets that span a whole operation (an HTTP request, a job), not a single
+call. One `Budget` holds a shared deadline, named counters with limits, and concurrency caps. It
+rides on `context.Context`, so any code in the call tree can charge it.
+
+```go
+budget := opbudget.New(
+    opbudget.WithTimeout(3*time.Second),  // shared deadline
+    opbudget.WithLimit("http", 5),        // counter with a limit
+    opbudget.WithConcurrency("db", 2),    // max operations in flight
+)
+ctx, cancel := budget.Context(parent)
+defer cancel()
+
+// anywhere below:
+err := opbudget.Consume(ctx, "http", 1)
+release, err := opbudget.Acquire(ctx, "db")
+```
+
+[README.md](README.md) is the user documentation and the full API tour. Read it before changing the
+public API, and update it in the same change.
+
+## Commands
+
+```bash
+gofmt -l .           # must print nothing
+go vet ./...
+go test -race ./...  # always with -race
+```
+
+All three must be clean before a change is done.
+
+## Rules
+
+### Behavior (don't break these)
+- **Children charge their ancestors.** Counters and concurrency slots apply to the whole chain from
+  the child to the root, all-or-nothing: if any budget rejects, nothing is charged anywhere.
+- **Lock order is child first, then parents.** Take chain locks only through `lockChain`.
+- **A child's deadline is never later than its parent's.** `WithTimeout` counts from `New`/`Child`,
+  not from `Context`.
+- **No budget means no limits.** Package-level helpers taking a `context.Context` are no-ops when
+  the context carries no budget.
+- **Errors match sentinels** (`ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded`) via
+  `errors.Is`. When the context is done, return `context.Cause(ctx)`.
+- **Every `Budget` method is safe for concurrent use.**
+
+### Code
+- Go 1.25 minimum (`go.mod`): no newer language or library features.
+- Standard library only. Ask before adding a dependency.
+- Every exported identifier needs a doc comment, tests and a README mention.
+- Tests that use unexported state go in `package opbudget`; runnable examples go in
+  `example_test.go` (`package opbudget_test`) with an `// Output:` block.
+- No license headers in source files: the root `LICENSE` (MIT) covers the whole module.
+
+## Layout
+
+Single package at the repository root.
+
+| File | Contents |
+| ---- | -------- |
+| `budget.go` | Package doc, `Budget`, `New`, `Child`, `Consume`, observability methods, `lockChain` |
+| `concurrency.go` | `Acquire`, `TryAcquire`, `InFlight`, slot release and waiter wake-up |
+| `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
+| `options.go` | `Option` and the `With*` functions |
+| `errors.go` | Sentinel errors and `*LimitError` |
+
+## Not yet built
+- Fair (FIFO) waiting in `Acquire`: today a release wakes every waiter and one wins.
+- Exceeding a limit rejects that call only; it does not cancel the context.

@@ -1,0 +1,167 @@
+# opbudget
+
+Resource budgets for whole operations in Go.
+
+Timeouts and rate limits usually apply to a single call. opbudget lets you set limits for an
+entire operation, such as one HTTP request, one job or one checkout, and enforce them anywhere in
+the call tree through the `context.Context` you already pass around.
+
+```
+POST /api/checkout            budget: 3s, 5 HTTP calls, 10 SQL queries, 2 concurrent DB ops
+    ├── Validate customer        ─┐
+    ├── Fetch product information │
+    ├── Check inventory           │  every step draws from the same budget
+    ├── Calculate shipping        │
+    ├── Charge payment            │
+    └── Create order             ─┘
+```
+
+## Install
+
+```bash
+go get github.com/zaerl/opbudget
+```
+
+Requires Go 1.25 or later.
+
+## Quick start
+
+```go
+budget := opbudget.New(
+	opbudget.WithTimeout(3*time.Second),
+	opbudget.WithLimit("http", 5),
+	opbudget.WithLimit("sql", 10),
+	opbudget.WithLimit("retry", 3),
+	opbudget.WithConcurrency("db", 2),
+)
+
+ctx, cancel := budget.Context(r.Context())
+defer cancel()
+
+if err := service.Checkout(ctx, req); err != nil {
+	return err
+}
+```
+
+Deep inside the call tree, charge the budget before doing the work:
+
+```go
+func (c *Client) GetProduct(ctx context.Context, id string) (*Product, error) {
+	if err := opbudget.Consume(ctx, "http", 1); err != nil {
+		return nil, err // limit reached, or the budget has expired
+	}
+	// ... perform the request ...
+}
+```
+
+`opbudget.Consume` and `opbudget.Acquire` do nothing when the context carries no budget, so
+instrumented code works the same with or without one.
+
+## Features
+
+| Capability    | API                                                            |
+| ------------- | -------------------------------------------------------------- |
+| Deadlines     | `WithTimeout`, `WithDeadline`, `Budget.Context`                |
+| Counters      | `Consume`, `Used`                                              |
+| Limits        | `WithLimit`, `ErrLimitExceeded`, `*LimitError`                 |
+| Concurrency   | `WithConcurrency`, `Acquire`, `TryAcquire`                     |
+| Cancellation  | The context from `Budget.Context` is cancelled at the deadline |
+| Child budgets | `Budget.Child`, `opbudget.Child`                               |
+| Observability | `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`                |
+
+### Deadlines and cancellation
+
+`WithTimeout` starts counting when `New` is called. `WithDeadline` sets an absolute time; if you
+give both, the earliest one wins.
+
+`Budget.Context` returns a context that is cancelled when the deadline passes, with `ErrExpired`
+as its cause:
+
+```go
+<-ctx.Done()
+errors.Is(context.Cause(ctx), opbudget.ErrExpired) // true
+```
+
+Always call the returned `cancel`, as with `context.WithTimeout`.
+
+### Counters and limits
+
+`Consume(resource, n)` adds `n` to a named counter. Resource names are plain strings you choose
+(`"http"`, `"sql"`, `"retry"`, `"bytes"`, ...). Every resource is counted; only those with a
+`WithLimit` are rejected.
+
+A charge is all-or-nothing: if it would exceed the limit, nothing is charged and the error tells
+you why:
+
+```go
+err := opbudget.Consume(ctx, "sql", 1)
+
+if errors.Is(err, opbudget.ErrLimitExceeded) {
+	var le *opbudget.LimitError
+	errors.As(err, &le) // le.Resource, le.Limit, le.Used, le.Requested
+}
+```
+
+Counters only go up, which makes them a good fit for byte totals too:
+`WithLimit("bytes", 5<<20)` caps the total payload at 5 MB.
+
+### Concurrency
+
+`WithConcurrency(resource, max)` caps how many operations on a resource may run at the same time.
+Take a slot before the work and give it back afterwards:
+
+```go
+release, err := opbudget.Acquire(ctx, "db")
+if err != nil {
+	return err // context cancelled, or the budget has expired
+}
+defer release()
+```
+
+`Acquire` waits for a free slot. `TryAcquire` never waits and returns `ErrConcurrencyExceeded`
+instead. Calling `release` more than once is safe.
+
+### Child budgets
+
+Give part of an operation a smaller budget of its own:
+
+```go
+ctx, cancel := opbudget.Child(ctx,
+	opbudget.WithTimeout(500*time.Millisecond),
+	opbudget.WithLimit("http", 2),
+)
+defer cancel()
+
+err := shipping.Quote(ctx, order)
+```
+
+Everything a child spends also counts against its parents, and a child's deadline is the earliest
+of its own and its parents'. A child can therefore never outspend its parent. Charges and
+concurrency slots are taken in the whole chain or not at all.
+
+### Observability
+
+```go
+budget.Used("http")      // consumed so far, including children
+budget.Remaining("http") // what is left, taking parent limits into account
+budget.InFlight("db")    // operations currently holding a slot
+budget.TimeLeft()        // time until the deadline
+budget.Snapshot()        // copy of creation time, deadline, limits, usage and in-flight counts
+```
+
+`Snapshot` is handy for logging or exporting metrics at the end of an operation.
+
+## Errors
+
+| Error                    | When                                                     |
+| ------------------------ | -------------------------------------------------------- |
+| `ErrExpired`             | The budget's deadline has passed                         |
+| `ErrLimitExceeded`       | A charge would exceed a limit (wrapped in `*LimitError`) |
+| `ErrConcurrencyExceeded` | `TryAcquire` found no free slot                          |
+
+If the context is cancelled for another reason, `Consume` and `Acquire` return
+`context.Cause(ctx)`.
+
+## Concurrency safety
+
+A `Budget` is safe for concurrent use by multiple goroutines.

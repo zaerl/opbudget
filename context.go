@@ -1,0 +1,62 @@
+package opbudget
+
+import "context"
+
+type ctxKey struct{}
+
+// Context returns a copy of parent that carries b. If b has a deadline, the
+// returned context is cancelled when it passes, with ErrExpired as its cause
+// (see context.Cause). Always call cancel to release resources.
+func (b *Budget) Context(parent context.Context) (ctx context.Context, cancel context.CancelFunc) {
+	ctx = context.WithValue(parent, ctxKey{}, b)
+	if deadline, ok := b.Deadline(); ok {
+		return context.WithDeadlineCause(ctx, deadline, ErrExpired)
+	}
+	return context.WithCancel(ctx)
+}
+
+// From returns the budget carried by ctx, if any.
+func From(ctx context.Context) (*Budget, bool) {
+	b, ok := ctx.Value(ctxKey{}).(*Budget)
+	return b, ok
+}
+
+// Consume charges n units of resource to the budget carried by ctx. It
+// returns nil if ctx carries no budget, so instrumented code works the same
+// with or without one. If ctx is already done, its cause is returned.
+func Consume(ctx context.Context, resource string, n int64) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	b, ok := From(ctx)
+	if !ok {
+		return nil
+	}
+	return b.Consume(resource, n)
+}
+
+// Acquire takes a concurrency slot for resource from the budget carried by
+// ctx (see Budget.Acquire). If ctx carries no budget it returns a no-op
+// release and nil, so instrumented code works the same with or without one.
+func Acquire(ctx context.Context, resource string) (release func(), err error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	b, ok := From(ctx)
+	if !ok {
+		return func() {}, nil
+	}
+	return b.Acquire(ctx, resource)
+}
+
+// Child derives a child of the budget carried by ctx (or a new root budget if
+// there is none) and returns a context carrying it.
+func Child(ctx context.Context, opts ...Option) (context.Context, context.CancelFunc) {
+	var b *Budget
+	if parent, ok := From(ctx); ok {
+		b = parent.Child(opts...)
+	} else {
+		b = New(opts...)
+	}
+	return b.Context(ctx)
+}
