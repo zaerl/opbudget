@@ -62,12 +62,13 @@ instrumented code works the same with or without one.
 | Capability    | API                                                              |
 | ------------- | ---------------------------------------------------------------- |
 | Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`   |
-| Counters      | `Consume`, `Used`                                                |
+| Counters      | `Consume`, `Used`, `Reader`                                      |
 | Limits        | `WithLimit`, `ErrLimitExceeded`, `*LimitError`                   |
 | Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire` |
 | Cancellation  | The context from `Budget.Context` is cancelled at the deadline   |
 | Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`          |
 | Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`      |
+| HTTP          | `httpbudget.Transport`, `httpbudget.Middleware`                  |
 
 ### Deadlines and cancellation
 
@@ -187,6 +188,51 @@ budget.Snapshot()        // copy of name, creation time, deadline, limits, usage
 `WithName("checkout")` labels a budget. The name appears in `Snapshot` and in the `*LimitError`
 of the budget that rejected a charge (`le.Name`, and `... in budget "checkout" ...` in the
 message), which tells you which level of a budget tree said no. Children do not inherit it.
+
+### Charging without calling Consume
+
+`opbudget.Reader` charges every byte read to a counter. Each read asks for no more than the budget
+has left, and once the limit is reached `Read` returns the `*LimitError`:
+
+```go
+body := opbudget.Reader(ctx, file, "bytes") // with WithLimit("bytes", 5<<20): at most 5 MB
+```
+
+### HTTP
+
+The `httpbudget` subpackage charges budgets from `net/http` code. It lives in its own package so
+that the core does not import `net/http`.
+
+```go
+import "github.com/zaerl/opbudget/httpbudget"
+```
+
+`httpbudget.Transport` wraps an `http.RoundTripper`. Each field names the resource to charge;
+empty fields are skipped:
+
+```go
+client := &http.Client{Transport: &httpbudget.Transport{
+	Requests:    "http",  // charge 1 per request
+	Concurrency: "http",  // hold a slot while the request is in flight
+	Bytes:       "bytes", // charge response body bytes
+}}
+```
+
+The slot and the request charge are taken before the request is sent; if either is refused, the
+request is not sent and `client.Do` returns an error that matches the opbudget sentinels with
+`errors.Is`. The slot is held until the response body is read to the end or closed, so always
+close response bodies.
+
+`httpbudget.Middleware` gives every incoming request a budget of its own. It adopts the request's
+deadline and is named after the route that matched, so wrap the handlers you register, not the
+mux:
+
+```go
+mux.Handle("POST /api/checkout", httpbudget.Middleware(checkout,
+	opbudget.WithTimeout(3*time.Second),
+	opbudget.WithLimit("http", 5),
+)) // budget.Name() == "POST /api/checkout"
+```
 
 ## Errors
 

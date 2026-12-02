@@ -8,6 +8,11 @@ All notable changes to this module are documented here. The format follows
 
 ### Added
 
+- `opbudget.Reader`: charges every byte read to a counter and stops at its limit.
+- `httpbudget` subpackage: `Transport` charges requests, concurrency slots and response body bytes
+  for outgoing HTTP requests; `Middleware` gives each incoming request a budget named after its
+  route.
+
 ### Changed
 
 ### Fixed
