@@ -322,11 +322,11 @@ func TestCheckoutTimesOut(t *testing.T) {
 
 ## Versioning
 
-opbudget follows [Semantic Versioning](https://semver.org/). Releases are git tags (`v0.2.0`),
+opbudget follows [Semantic Versioning](https://semver.org/). Releases are git tags (`v0.3.0`),
 and the `opbudget.Version` constant holds the current version without the `v`. While the major
 version is 0, minor releases may change the API. See [CHANGELOG.md](CHANGELOG.md) for what each
 release changed.
 
 ```bash
-go get github.com/zaerl/opbudget@v0.2.0
+go get github.com/zaerl/opbudget@v0.3.0
 ```
