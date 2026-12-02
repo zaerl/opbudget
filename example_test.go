@@ -137,3 +137,23 @@ func ExampleReader() {
 	// Output:
 	// "hello" true
 }
+
+func ExampleWithCancelOnExceed() {
+	budget := opbudget.New(
+		opbudget.WithLimit("sql", 2),
+		opbudget.WithCancelOnExceed("sql"),
+	)
+	ctx, cancel := budget.Context(context.Background())
+	defer cancel()
+
+	for range 3 {
+		_ = opbudget.Consume(ctx, "sql", 1)
+	}
+
+	// The third query broke the limit, which stopped the whole operation:
+	// work that only watches ctx sees it too.
+	<-ctx.Done()
+	fmt.Println(context.Cause(ctx))
+	// Output:
+	// opbudget: limit exceeded for "sql": used 2 + requested 1 > limit 2
+}

@@ -41,9 +41,13 @@ All three must be clean before a change is done.
   not from `Context`.
 - **Package-level `Child` adopts the context's deadline** (only tightening). `Budget.Context` never
   mutates the budget: one budget may be attached to many contexts.
-- **A budget's fields other than the counters are immutable after `New`/`Child`** (deadline,
-  limits, concurrency caps, acquire timeouts), so they are read without locks. Compute everything
-  deadline-related (timeout, fraction, reserve) once, in `newBudget`.
+- **A budget's configuration is immutable after `New`/`Child`** (deadline, limits, concurrency
+  caps, acquire timeouts, cancel-on-exceed resources), so it is read without locks. Compute
+  everything deadline-related (timeout, fraction, reserve) once, in `newBudget`. Mutable state
+  (counters, in-flight slots, waiters, the cancel registry) lives under `mu`.
+- **`WithCancelOnExceed`: the rejecting budget decides.** It cancels the contexts its own `Context`
+  handed out, with the `*LimitError` as cause. Cancel functions run after the chain locks are
+  released, never under them.
 - **No budget means no limits.** Package-level helpers taking a `context.Context` are no-ops when
   the context carries no budget.
 - **Errors match sentinels** (`ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded`) via
@@ -67,7 +71,7 @@ written by users too.
 
 | File | Contents |
 | ---- | -------- |
-| `budget.go` | Package doc, `Budget`, `New`, `Child`, `Consume`, observability methods, `lockChain` |
+| `budget.go` | Package doc, `Budget`, `New`, `Child`, `Consume`, cancel-on-exceed registry, observability methods, `lockChain` |
 | `concurrency.go` | `Acquire`, `TryAcquire`, `InFlight`, slot release and waiter wake-up |
 | `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
 | `options.go` | `Option` and the `With*` functions |
@@ -82,4 +86,3 @@ written by users too.
 
 ## Not yet built
 - Fair (FIFO) waiting in `Acquire`: today a release wakes every waiter and one wins.
-- Exceeding a limit rejects that call only; it does not cancel the context.
