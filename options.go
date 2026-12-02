@@ -6,11 +6,15 @@ import "time"
 type Option func(*config)
 
 type config struct {
-	name     string
-	timeout  time.Duration
-	deadline time.Time
-	limits   map[string]int64
-	conc     map[string]int64
+	name        string
+	timeout     time.Duration
+	deadline    time.Time
+	inherited   time.Time // deadline adopted from a context; see capDeadline
+	fraction    float64
+	reserve     time.Duration
+	limits      map[string]int64
+	conc        map[string]int64
+	acquireWait map[string]time.Duration
 }
 
 // WithTimeout sets the budget's deadline to now + d, measured when the budget
@@ -36,10 +40,51 @@ func WithName(name string) Option {
 	return func(c *config) { c.name = name }
 }
 
-// capDeadline tightens the deadline to t without loosening any deadline set by
-// the other options. Callers apply it after the user's options.
+// capDeadline caps the budget's deadline at t, a deadline inherited from a
+// context. Like a parent's deadline, it only tightens and it is the base that
+// WithTimeoutFraction takes a share of.
 func capDeadline(t time.Time) Option {
-	return func(c *config) { c.deadline = earliest(c.deadline, t) }
+	return func(c *config) { c.inherited = earliest(c.inherited, t) }
+}
+
+// WithReserve makes the budget expire d before the deadline it would otherwise
+// have, keeping time back for work after the operation, such as writing a
+// response or cleaning up. Deadline, TimeLeft, Expired and the context from
+// Budget.Context all use the earlier time. Children are capped by that earlier
+// deadline, so they keep the reserve without subtracting it again. A
+// non-positive d, or a budget without a deadline, is unaffected.
+func WithReserve(d time.Duration) Option {
+	return func(c *config) {
+		if d > 0 {
+			c.reserve = d
+		}
+	}
+}
+
+// WithTimeoutFraction gives a child budget at most f of the time its parent
+// has left, measured when the child is created: with 2s left, 0.25 gives the
+// child 500ms. The parent's deadline includes one adopted from the context by
+// the package-level Child. It has no effect on a budget whose parent has no
+// deadline, and f outside (0, 1) is ignored (1 or more would not tighten
+// anything anyway).
+func WithTimeoutFraction(f float64) Option {
+	return func(c *config) {
+		if f > 0 && f < 1 {
+			c.fraction = f
+		}
+	}
+}
+
+// WithAcquireTimeout caps how long Acquire waits for a slot of resource. When
+// the wait runs out, Acquire returns ErrConcurrencyExceeded, as TryAcquire
+// does. A child also honors its ancestors' caps: the shortest one in the chain
+// applies. A non-positive d is ignored.
+func WithAcquireTimeout(resource string, d time.Duration) Option {
+	return func(c *config) {
+		if d > 0 {
+			c.acquireWait[resource] = d
+		}
+	}
 }
 
 // WithLimit caps the total amount of resource that can be consumed. A negative

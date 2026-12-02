@@ -292,3 +292,89 @@ func TestWithName(t *testing.T) {
 		t.Fatal("consume over the root limit succeeded")
 	}
 }
+
+func TestWithReserve(t *testing.T) {
+	b := New(WithTimeout(time.Hour), WithReserve(time.Minute))
+	s := b.Snapshot()
+	if got := s.Deadline.Sub(s.CreatedAt); got != 59*time.Minute {
+		t.Fatalf("deadline is %v after creation, want 59m", got)
+	}
+
+	// Children are capped by the reserved deadline, not reserved again.
+	child := b.Child()
+	if cd, _ := child.Deadline(); !cd.Equal(s.Deadline) {
+		t.Fatalf("child deadline %v, want parent's %v", cd, s.Deadline)
+	}
+
+	// The context expires at the reserved deadline, with ErrExpired.
+	ctx, cancel := b.Context(context.Background())
+	defer cancel()
+	if d, _ := ctx.Deadline(); !d.Equal(s.Deadline) {
+		t.Fatalf("context deadline %v, want %v", d, s.Deadline)
+	}
+
+	if _, ok := New(WithReserve(time.Minute)).Deadline(); ok {
+		t.Fatal("WithReserve gave a deadline to a budget without one")
+	}
+	if !New(WithTimeout(time.Minute), WithReserve(time.Hour)).Expired() {
+		t.Fatal("a reserve longer than the timeout should expire the budget at once")
+	}
+}
+
+func TestWithReserveAppliesToContextDeadline(t *testing.T) {
+	parentCtx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	want, _ := parentCtx.Deadline()
+
+	ctx, childCancel := Child(parentCtx, WithReserve(time.Minute))
+	defer childCancel()
+	b, _ := From(ctx)
+	if got, _ := b.Deadline(); !got.Equal(want.Add(-time.Minute)) {
+		t.Fatalf("deadline = %v, want context's minus 1m = %v", got, want.Add(-time.Minute))
+	}
+	if d, _ := ctx.Deadline(); !d.Equal(want.Add(-time.Minute)) {
+		t.Fatal("returned context does not expire at the reserved deadline")
+	}
+}
+
+func TestWithTimeoutFraction(t *testing.T) {
+	parent := New(WithTimeout(time.Hour))
+	child := parent.Child(WithTimeoutFraction(0.25))
+	if left, _ := child.TimeLeft(); left > 15*time.Minute || left < 15*time.Minute-time.Second {
+		t.Fatalf("child TimeLeft = %v, want about 15m", left)
+	}
+
+	// An explicit shorter timeout still wins.
+	short := parent.Child(WithTimeoutFraction(0.5), WithTimeout(time.Minute))
+	if left, _ := short.TimeLeft(); left > time.Minute {
+		t.Fatalf("TimeLeft = %v, want at most 1m", left)
+	}
+
+	// Out-of-range fractions are ignored: the child keeps the parent's deadline.
+	pd, _ := parent.Deadline()
+	for _, f := range []float64{0, -1, 1, 1.5} {
+		if cd, _ := parent.Child(WithTimeoutFraction(f)).Deadline(); !cd.Equal(pd) {
+			t.Fatalf("fraction %v: child deadline %v, want parent's %v", f, cd, pd)
+		}
+	}
+
+	// No deadline above: no effect.
+	if _, ok := New(WithTimeoutFraction(0.5)).Deadline(); ok {
+		t.Fatal("WithTimeoutFraction gave a root budget a deadline")
+	}
+	if _, ok := New().Child(WithTimeoutFraction(0.5)).Deadline(); ok {
+		t.Fatal("WithTimeoutFraction gave a deadline under a parent without one")
+	}
+}
+
+func TestWithTimeoutFractionOfContextDeadline(t *testing.T) {
+	parentCtx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+
+	ctx, childCancel := Child(parentCtx, WithTimeoutFraction(0.5))
+	defer childCancel()
+	b, _ := From(ctx)
+	if left, _ := b.TimeLeft(); left > 30*time.Minute || left < 30*time.Minute-time.Second {
+		t.Fatalf("TimeLeft = %v, want about 30m", left)
+	}
+}

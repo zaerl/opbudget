@@ -10,15 +10,23 @@ import (
 // blocking until one is free in every budget of the chain. Call release when
 // the operation finishes; calling it more than once is safe.
 //
-// Acquire gives up when ctx is done (returning context.Cause(ctx)) or when the
-// budget's deadline passes (returning ErrExpired). A slot is either taken in
-// the whole chain or in none of it.
+// Acquire gives up when ctx is done (returning context.Cause(ctx)), when the
+// budget's deadline passes (returning ErrExpired), or when it has waited for
+// the shortest WithAcquireTimeout set for resource in the chain (returning
+// ErrConcurrencyExceeded). A slot is either taken in the whole chain or in
+// none of it.
 func (b *Budget) Acquire(ctx context.Context, resource string) (release func(), err error) {
 	var expired <-chan time.Time
 	if left, ok := b.TimeLeft(); ok {
 		t := time.NewTimer(left)
 		defer t.Stop()
 		expired = t.C
+	}
+	var gaveUp <-chan time.Time
+	if wait, ok := b.acquireTimeout(resource); ok {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		gaveUp = t.C
 	}
 
 	for {
@@ -40,8 +48,22 @@ func (b *Budget) Acquire(ctx context.Context, resource string) (release func(), 
 			return nil, context.Cause(ctx)
 		case <-expired:
 			return nil, ErrExpired
+		case <-gaveUp:
+			return nil, ErrConcurrencyExceeded
 		}
 	}
+}
+
+// acquireTimeout returns the shortest WithAcquireTimeout for resource in b and
+// its ancestors. The maps are never written after creation, so no lock is
+// needed.
+func (b *Budget) acquireTimeout(resource string) (wait time.Duration, ok bool) {
+	for cur := b; cur != nil; cur = cur.parent {
+		if d, set := cur.acquireWait[resource]; set && (!ok || d < wait) {
+			wait, ok = d, true
+		}
+	}
+	return wait, ok
 }
 
 // TryAcquire is like Acquire but never blocks: it returns

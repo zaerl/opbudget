@@ -59,15 +59,15 @@ instrumented code works the same with or without one.
 
 ## Features
 
-| Capability    | API                                                            |
-| ------------- | -------------------------------------------------------------- |
-| Deadlines     | `WithTimeout`, `WithDeadline`, `Budget.Context`                |
-| Counters      | `Consume`, `Used`                                              |
-| Limits        | `WithLimit`, `ErrLimitExceeded`, `*LimitError`                 |
-| Concurrency   | `WithConcurrency`, `Acquire`, `TryAcquire`                     |
-| Cancellation  | The context from `Budget.Context` is cancelled at the deadline |
-| Child budgets | `Budget.Child`, `opbudget.Child`                               |
-| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`    |
+| Capability    | API                                                              |
+| ------------- | ---------------------------------------------------------------- |
+| Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`   |
+| Counters      | `Consume`, `Used`                                                |
+| Limits        | `WithLimit`, `ErrLimitExceeded`, `*LimitError`                   |
+| Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire` |
+| Cancellation  | The context from `Budget.Context` is cancelled at the deadline   |
+| Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`          |
+| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`      |
 
 ### Deadlines and cancellation
 
@@ -89,6 +89,19 @@ earlier deadline (or the same one), that deadline and its cause apply instead.
 handler whose request already has a deadline reports it through `TimeLeft` and `Expired`. An
 earlier deadline from `WithTimeout` or `WithDeadline` still wins. `Budget.Context` never changes
 the budget itself, because one budget can be attached to several contexts.
+
+`WithReserve(d)` makes the budget expire `d` early, keeping time back for what happens after the
+operation, such as writing the response:
+
+```go
+budget := opbudget.New(
+	opbudget.WithTimeout(3*time.Second),
+	opbudget.WithReserve(200*time.Millisecond), // downstream work stops at 2.8s
+)
+```
+
+`Deadline`, `TimeLeft`, `Expired` and the context all use the earlier time. Children are capped by
+it, so they keep the reserve without subtracting it again.
 
 ### Counters and limits
 
@@ -127,6 +140,10 @@ defer release()
 `Acquire` waits for a free slot. `TryAcquire` never waits and returns `ErrConcurrencyExceeded`
 instead. Calling `release` more than once is safe.
 
+`WithAcquireTimeout(resource, d)` caps how long `Acquire` waits for a slot, separately from the
+budget's deadline. When the wait runs out, `Acquire` returns `ErrConcurrencyExceeded`. The
+shortest cap set in a budget or its ancestors applies.
+
 ### Child budgets
 
 Give part of an operation a smaller budget of its own:
@@ -142,7 +159,16 @@ err := shipping.Quote(ctx, order)
 ```
 
 Everything a child spends also counts against its parents, and a child's deadline is the earliest
-of its own, its parents' and (for `opbudget.Child`) the context's. A child can therefore never outspend its parent. Charges and
+of its own, its parents' and (for `opbudget.Child`) the context's.
+
+`WithTimeoutFraction(f)` gives a child a share of the time its parent has left, instead of a fixed
+timeout, so one step cannot use up the whole deadline:
+
+```go
+ctx, cancel := opbudget.Child(ctx, opbudget.WithTimeoutFraction(0.25)) // 2s left: 500ms
+```
+
+It has no effect when nothing above the child has a deadline. A child can therefore never outspend its parent. Charges and
 concurrency slots are taken in the whole chain or not at all.
 
 ### Observability
@@ -164,11 +190,11 @@ message), which tells you which level of a budget tree said no. Children do not 
 
 ## Errors
 
-| Error                    | When                                                     |
-| ------------------------ | -------------------------------------------------------- |
-| `ErrExpired`             | The budget's deadline has passed                         |
-| `ErrLimitExceeded`       | A charge would exceed a limit (wrapped in `*LimitError`) |
-| `ErrConcurrencyExceeded` | `TryAcquire` found no free slot                          |
+| Error                    | When                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| `ErrExpired`             | The budget's deadline has passed                                                          |
+| `ErrLimitExceeded`       | A charge would exceed a limit (wrapped in `*LimitError`)                                  |
+| `ErrConcurrencyExceeded` | `TryAcquire` found no free slot, or an `Acquire` wait set by `WithAcquireTimeout` ran out |
 
 If the context is cancelled for another reason, `Consume` and `Acquire` return
 `context.Cause(ctx)`.

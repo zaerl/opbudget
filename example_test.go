@@ -83,3 +83,44 @@ func ExampleChild() {
 	// Output:
 	// budget adopted the context deadline: true
 }
+
+func ExampleWithReserve() {
+	// Stop downstream work 200ms early, leaving time to write the response.
+	budget := opbudget.New(
+		opbudget.WithTimeout(3*time.Second),
+		opbudget.WithReserve(200*time.Millisecond),
+	)
+	s := budget.Snapshot()
+	fmt.Println("budget lasts:", s.Deadline.Sub(s.CreatedAt))
+	// Output:
+	// budget lasts: 2.8s
+}
+
+func ExampleWithTimeoutFraction() {
+	parent := opbudget.New(opbudget.WithTimeout(2 * time.Second))
+
+	// The shipping quote may use at most a quarter of the time left.
+	child := parent.Child(opbudget.WithTimeoutFraction(0.25))
+	left, _ := child.TimeLeft()
+	fmt.Println("child time:", left.Round(100*time.Millisecond))
+	// Output:
+	// child time: 500ms
+}
+
+func ExampleWithAcquireTimeout() {
+	budget := opbudget.New(
+		opbudget.WithConcurrency("db", 1),
+		opbudget.WithAcquireTimeout("db", 10*time.Millisecond),
+	)
+	ctx, cancel := budget.Context(context.Background())
+	defer cancel()
+
+	release, _ := opbudget.Acquire(ctx, "db")
+	defer release()
+
+	// The only slot is taken: give up after 10ms instead of waiting longer.
+	_, err := opbudget.Acquire(ctx, "db")
+	fmt.Println(errors.Is(err, opbudget.ErrConcurrencyExceeded))
+	// Output:
+	// true
+}

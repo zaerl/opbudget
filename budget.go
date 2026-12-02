@@ -15,12 +15,13 @@ import (
 // Budget tracks resource consumption for a single operation. It is safe for
 // concurrent use.
 type Budget struct {
-	name      string
-	parent    *Budget
-	createdAt time.Time
-	deadline  time.Time // zero means no deadline
-	limits    map[string]int64
-	conc      map[string]int64 // concurrency limits
+	name        string
+	parent      *Budget
+	createdAt   time.Time
+	deadline    time.Time // zero means no deadline
+	limits      map[string]int64
+	conc        map[string]int64 // concurrency limits
+	acquireWait map[string]time.Duration
 
 	mu       sync.Mutex
 	used     map[string]int64
@@ -41,30 +42,44 @@ func (b *Budget) Child(opts ...Option) *Budget {
 }
 
 func newBudget(parent *Budget, opts []Option) *Budget {
-	c := config{limits: make(map[string]int64), conc: make(map[string]int64)}
+	c := config{
+		limits:      make(map[string]int64),
+		conc:        make(map[string]int64),
+		acquireWait: make(map[string]time.Duration),
+	}
 	for _, opt := range opts {
 		opt(&c)
 	}
 
 	now := time.Now()
-	deadline := c.deadline
+	// base is the deadline imposed from above: the parent's and the context's.
+	base := c.inherited
+	if parent != nil {
+		base = earliest(base, parent.deadline)
+	}
+	deadline := earliest(c.deadline, base)
 	if c.timeout > 0 {
 		deadline = earliest(deadline, now.Add(c.timeout))
 	}
-	if parent != nil {
-		deadline = earliest(deadline, parent.deadline)
+	if c.fraction > 0 && !base.IsZero() {
+		share := time.Duration(float64(max(base.Sub(now), 0)) * c.fraction)
+		deadline = earliest(deadline, now.Add(share))
+	}
+	if c.reserve > 0 && !deadline.IsZero() {
+		deadline = deadline.Add(-c.reserve)
 	}
 
 	return &Budget{
-		name:      c.name,
-		parent:    parent,
-		createdAt: now,
-		deadline:  deadline,
-		limits:    c.limits,
-		conc:      c.conc,
-		used:      make(map[string]int64),
-		inFlight:  make(map[string]int64),
-		waiters:   make(map[string]chan struct{}),
+		name:        c.name,
+		parent:      parent,
+		createdAt:   now,
+		deadline:    deadline,
+		limits:      c.limits,
+		conc:        c.conc,
+		acquireWait: c.acquireWait,
+		used:        make(map[string]int64),
+		inFlight:    make(map[string]int64),
+		waiters:     make(map[string]chan struct{}),
 	}
 }
 
