@@ -32,7 +32,7 @@ type budgetReader struct {
 
 func (br *budgetReader) Read(p []byte) (int, error) {
 	if br.ctx.Err() != nil {
-		return 0, context.Cause(br.ctx)
+		return 0, doneErr(br.ctx)
 	}
 	if len(p) == 0 {
 		return br.r.Read(p)

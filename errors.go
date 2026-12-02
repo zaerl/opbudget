@@ -22,6 +22,8 @@ var (
 // LimitError describes a rejected consumption. It matches ErrLimitExceeded
 // with errors.Is.
 type LimitError struct {
+	budget *Budget // the rejecting budget, for observers
+
 	Name      string // Name of the budget that rejected the request (see WithName); may be empty.
 	Resource  string // Resource that was being consumed.
 	Limit     int64  // Limit of the budget that rejected the request.

@@ -59,16 +59,16 @@ instrumented code works the same with or without one.
 
 ## Features
 
-| Capability    | API                                                                  |
-| ------------- | -------------------------------------------------------------------- |
-| Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`       |
-| Counters      | `Consume`, `Used`, `Reader`                                          |
-| Limits        | `WithLimit`, `WithCancelOnExceed`, `ErrLimitExceeded`, `*LimitError` |
-| Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire`     |
-| Cancellation  | The context from `Budget.Context` is cancelled at the deadline       |
-| Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`              |
-| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`          |
-| HTTP          | `httpbudget.Transport`, `httpbudget.Middleware`                      |
+| Capability    | API                                                                         |
+| ------------- | --------------------------------------------------------------------------- |
+| Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`              |
+| Counters      | `Consume`, `Used`, `Reader`                                                 |
+| Limits        | `WithLimit`, `WithCancelOnExceed`, `ErrLimitExceeded`, `*LimitError`        |
+| Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire`            |
+| Cancellation  | The context from `Budget.Context` is cancelled at the deadline              |
+| Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`                     |
+| Observability | `WithName`, `WithObserver`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot` |
+| HTTP          | `httpbudget.Transport`, `httpbudget.Middleware`                             |
 
 ### Deadlines and cancellation
 
@@ -215,6 +215,30 @@ budget.Snapshot()        // copy of name, creation time, deadline, limits, usage
 of the budget that rejected a charge (`le.Name`, and `... in budget "checkout" ...` in the
 message), which tells you which level of a budget tree said no. Children do not inherit it.
 
+`WithObserver` reports events as they happen, for metrics, logs or traces:
+
+```go
+budget := opbudget.New(
+	opbudget.WithLimit("http", 5),
+	opbudget.WithObserver(func(e opbudget.Event) {
+		metrics.Inc("budget_events", e.Kind.String(), e.Resource)
+	}),
+)
+```
+
+| `Event.Kind`    | When                                                               |
+| --------------- | ------------------------------------------------------------------ |
+| `LimitExceeded` | A charge was rejected; `Budget` is the one whose limit said no     |
+| `Expired`       | A call failed because the deadline had passed (once per budget)    |
+| `AcquireWaited` | `Acquire` got a slot after waiting; `Waited` says how long         |
+| `AcquireGaveUp` | `Acquire` gave up after waiting; `Err` says why, `Waited` how long |
+
+An event goes to the observers of the budget it happened in and of all its ancestors, so one
+observer on the root sees the whole tree. Successful charges and acquisitions that did not wait
+report nothing; use `Snapshot` for totals. The observer runs on the goroutine that triggered the
+event, after every budget lock is released, so it may call the budget's methods, but the caller
+waits for it: keep it quick.
+
 ### Charging without calling Consume
 
 `opbudget.Reader` charges every byte read to a counter. Each read asks for no more than the budget
@@ -275,6 +299,26 @@ operation, so it still matches `ErrLimitExceeded`.
 ## Concurrency safety
 
 A `Budget` is safe for concurrent use by multiple goroutines.
+
+## Testing code that uses budgets
+
+Deadlines, `WithTimeout`, `WithAcquireTimeout` and the contexts from `Budget.Context` all use the
+standard `time` and `context` packages, so tests can fake time with
+[`testing/synctest`](https://pkg.go.dev/testing/synctest) instead of sleeping:
+
+```go
+func TestCheckoutTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		budget := opbudget.New(opbudget.WithTimeout(3 * time.Second))
+		ctx, cancel := budget.Context(context.Background())
+		defer cancel()
+
+		time.Sleep(4 * time.Second) // instant: time is fake inside the bubble
+		err := opbudget.Consume(ctx, "http", 1)
+		// errors.Is(err, opbudget.ErrExpired) == true
+	})
+}
+```
 
 ## Versioning
 

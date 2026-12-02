@@ -157,3 +157,21 @@ func ExampleWithCancelOnExceed() {
 	// Output:
 	// opbudget: limit exceeded for "sql": used 2 + requested 1 > limit 2
 }
+
+func ExampleWithObserver() {
+	budget := opbudget.New(
+		opbudget.WithName("checkout"),
+		opbudget.WithLimit("http", 1),
+		opbudget.WithObserver(func(e opbudget.Event) {
+			// Export to metrics, logs or traces. Keep it quick: the caller waits.
+			fmt.Printf("%s in %q on %s\n", e.Kind, e.Budget.Name(), e.Resource)
+		}),
+	)
+	// Children report to their ancestors' observers too.
+	child := budget.Child(opbudget.WithName("shipping"), opbudget.WithLimit("http", 5))
+
+	_ = child.Consume("http", 1)
+	_ = child.Consume("http", 1) // rejected by the parent's limit
+	// Output:
+	// LimitExceeded in "checkout" on http
+}

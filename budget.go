@@ -10,6 +10,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,9 @@ type Budget struct {
 	acquireWait map[string]time.Duration
 	cancelAll   bool            // cancel contexts on any rejected charge
 	cancelOn    map[string]bool // ... or on a rejected charge of these resources
+	observer    func(Event)
+
+	expiredSeen atomic.Bool // an Expired event was reported
 
 	mu       sync.Mutex
 	used     map[string]int64
@@ -89,6 +93,7 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 		acquireWait: c.acquireWait,
 		cancelAll:   c.cancelAll,
 		cancelOn:    c.cancelOn,
+		observer:    c.observer,
 		cancels:     make(map[uint64]context.CancelCauseFunc),
 		used:        make(map[string]int64),
 		inFlight:    make(map[string]int64),
@@ -106,7 +111,7 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 // are cancelled too.
 func (b *Budget) Consume(resource string, n int64) error {
 	if b.Expired() {
-		return ErrExpired
+		return b.expired()
 	}
 	if n <= 0 {
 		return nil
@@ -119,6 +124,7 @@ func (b *Budget) Consume(resource string, n int64) error {
 	for _, cancel := range cancels {
 		cancel(err) // outside the chain locks, which cancelling must not need
 	}
+	b.notify(Event{Kind: LimitExceeded, Budget: err.budget, Resource: resource, Err: err})
 	return err
 }
 
@@ -132,6 +138,7 @@ func (b *Budget) consume(resource string, n int64) (*LimitError, []context.Cance
 	for _, cur := range chain {
 		if limit, ok := cur.limits[resource]; ok && cur.used[resource]+n > limit {
 			err := &LimitError{
+				budget:    cur,
 				Name:      cur.name,
 				Resource:  resource,
 				Limit:     limit,

@@ -14,6 +14,8 @@ All notable changes to this module are documented here. The format follows
   route.
 - `WithCancelOnExceed`: a charge rejected by the budget cancels the budget's contexts, with the
   `*LimitError` as their cause, so the whole operation stops.
+- `WithObserver`, `Event` and `EventKind`: report rejected charges, expiry, and `Acquire` calls that
+  waited or gave up, to observers on the budget and its ancestors.
 
 ### Changed
 
