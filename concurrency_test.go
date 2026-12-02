@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -56,56 +57,63 @@ func TestUnlimitedConcurrencyIsTracked(t *testing.T) {
 }
 
 func TestAcquireBlocksUntilRelease(t *testing.T) {
-	b := New(WithConcurrency("db", 1))
-	release, err := b.Acquire(context.Background(), "db")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	acquired := make(chan struct{})
-	go func() {
-		r, err := b.Acquire(context.Background(), "db")
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 1))
+		release, err := b.Acquire(context.Background(), "db")
 		if err != nil {
-			t.Error(err)
-			return
+			t.Fatal(err)
 		}
-		r()
-		close(acquired)
-	}()
 
-	select {
-	case <-acquired:
-		t.Fatal("second Acquire did not block")
-	case <-time.After(20 * time.Millisecond):
-	}
+		acquired := make(chan struct{})
+		go func() {
+			r, err := b.Acquire(context.Background(), "db")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r()
+			close(acquired)
+		}()
 
-	release()
-	select {
-	case <-acquired:
-	case <-time.After(time.Second):
-		t.Fatal("second Acquire was not woken by release")
-	}
+		synctest.Wait() // the goroutine is now blocked for good, or done
+		select {
+		case <-acquired:
+			t.Fatal("second Acquire did not block")
+		default:
+		}
+
+		release()
+		<-acquired // a lost wake-up would deadlock the bubble and fail the test
+	})
 }
 
 func TestAcquireContextCancel(t *testing.T) {
-	b := New(WithConcurrency("db", 0))
-	ctx, cancel := context.WithCancelCause(context.Background())
-	stop := errors.New("stop")
-	time.AfterFunc(10*time.Millisecond, func() { cancel(stop) })
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 0))
+		ctx, cancel := context.WithCancelCause(context.Background())
+		stop := errors.New("stop")
+		time.AfterFunc(time.Second, func() { cancel(stop) })
 
-	if _, err := b.Acquire(ctx, "db"); !errors.Is(err, stop) {
-		t.Fatalf("err = %v, want cancel cause", err)
-	}
+		if _, err := b.Acquire(ctx, "db"); !errors.Is(err, stop) {
+			t.Fatalf("err = %v, want cancel cause", err)
+		}
+	})
 }
 
 func TestAcquireDeadline(t *testing.T) {
-	b := New(WithTimeout(10*time.Millisecond), WithConcurrency("db", 0))
-	if _, err := b.Acquire(context.Background(), "db"); !errors.Is(err, ErrExpired) {
-		t.Fatalf("err = %v, want ErrExpired", err)
-	}
-	if _, err := b.TryAcquire("db"); !errors.Is(err, ErrExpired) {
-		t.Fatalf("TryAcquire err = %v, want ErrExpired", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithTimeout(10*time.Second), WithConcurrency("db", 0))
+		start := time.Now()
+		if _, err := b.Acquire(context.Background(), "db"); !errors.Is(err, ErrExpired) {
+			t.Fatalf("err = %v, want ErrExpired", err)
+		}
+		if waited := time.Since(start); waited != 10*time.Second {
+			t.Fatalf("gave up after %v, want exactly 10s", waited)
+		}
+		if _, err := b.TryAcquire("db"); !errors.Is(err, ErrExpired) {
+			t.Fatalf("TryAcquire err = %v, want ErrExpired", err)
+		}
+	})
 }
 
 func TestChildSharesParentSlots(t *testing.T) {
@@ -199,59 +207,65 @@ func TestConcurrencyNeverExceeded(t *testing.T) {
 }
 
 func TestAcquireTimeout(t *testing.T) {
-	b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Millisecond))
-	release, err := b.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Second))
+		release, err := b.TryAcquire("db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	start := time.Now()
-	if _, err := b.Acquire(ctx, "db"); !errors.Is(err, ErrConcurrencyExceeded) {
-		t.Fatalf("err = %v, want ErrConcurrencyExceeded", err)
-	}
-	if waited := time.Since(start); waited < 20*time.Millisecond {
-		t.Fatalf("gave up after %v, before the 20ms timeout", waited)
-	}
-	if got := b.InFlight("db"); got != 1 {
-		t.Fatalf("InFlight = %d, want 1", got)
-	}
+		start := time.Now()
+		if _, err := b.Acquire(context.Background(), "db"); !errors.Is(err, ErrConcurrencyExceeded) {
+			t.Fatalf("err = %v, want ErrConcurrencyExceeded", err)
+		}
+		if waited := time.Since(start); waited != 20*time.Second {
+			t.Fatalf("gave up after %v, want exactly 20s", waited)
+		}
+		if got := b.InFlight("db"); got != 1 {
+			t.Fatalf("InFlight = %d, want 1", got)
+		}
+	})
 }
 
 func TestAcquireTimeoutSucceedsWhenSlotFrees(t *testing.T) {
-	b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 5*time.Second))
-	release, err := b.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.AfterFunc(10*time.Millisecond, release)
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 5*time.Second))
+		release, err := b.TryAcquire("db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(5*time.Second-time.Nanosecond, release) // just in time
 
-	r, err := b.Acquire(context.Background(), "db")
-	if err != nil {
-		t.Fatalf("Acquire = %v, want a slot once it was released", err)
-	}
-	r()
+		r, err := b.Acquire(context.Background(), "db")
+		if err != nil {
+			t.Fatalf("Acquire = %v, want a slot once it was released", err)
+		}
+		r()
+	})
 }
 
 func TestAcquireTimeoutShortestInChainWins(t *testing.T) {
-	parent := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Millisecond))
-	child := parent.Child(WithAcquireTimeout("db", time.Hour))
-	release, err := parent.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		parent := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Second))
+		child := parent.Child(WithAcquireTimeout("db", time.Hour))
+		release, err := parent.TryAcquire("db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := child.Acquire(ctx, "db"); !errors.Is(err, ErrConcurrencyExceeded) {
-		t.Fatalf("err = %v, want ErrConcurrencyExceeded from the parent's 20ms cap", err)
-	}
+		start := time.Now()
+		if _, err := child.Acquire(context.Background(), "db"); !errors.Is(err, ErrConcurrencyExceeded) {
+			t.Fatalf("err = %v, want ErrConcurrencyExceeded", err)
+		}
+		if waited := time.Since(start); waited != 20*time.Second {
+			t.Fatalf("gave up after %v, want the parent's 20s cap", waited)
+		}
 
-	// Other resources are not capped.
-	if wait, ok := child.acquireTimeout("http"); ok {
-		t.Fatalf("acquireTimeout(http) = %v, want none", wait)
-	}
+		// Other resources are not capped.
+		if wait, ok := child.acquireTimeout("http"); ok {
+			t.Fatalf("acquireTimeout(http) = %v, want none", wait)
+		}
+	})
 }
