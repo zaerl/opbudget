@@ -14,7 +14,8 @@ var (
 	// the cause of contexts derived from an expired budget (see context.Cause).
 	ErrExpired = errors.New("opbudget: budget expired")
 
-	// ErrConcurrencyExceeded is returned by TryAcquire when no slot is free.
+	// ErrConcurrencyExceeded is returned by TryAcquire when no slot is free,
+	// and by Acquire when a WithAcquireTimeout wait runs out.
 	ErrConcurrencyExceeded = errors.New("opbudget: concurrency limit reached")
 )
 

@@ -197,3 +197,61 @@ func TestConcurrencyNeverExceeded(t *testing.T) {
 		t.Fatalf("slots leaked: InFlight = %d", got)
 	}
 }
+
+func TestAcquireTimeout(t *testing.T) {
+	b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Millisecond))
+	release, err := b.TryAcquire("db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := b.Acquire(ctx, "db"); !errors.Is(err, ErrConcurrencyExceeded) {
+		t.Fatalf("err = %v, want ErrConcurrencyExceeded", err)
+	}
+	if waited := time.Since(start); waited < 20*time.Millisecond {
+		t.Fatalf("gave up after %v, before the 20ms timeout", waited)
+	}
+	if got := b.InFlight("db"); got != 1 {
+		t.Fatalf("InFlight = %d, want 1", got)
+	}
+}
+
+func TestAcquireTimeoutSucceedsWhenSlotFrees(t *testing.T) {
+	b := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 5*time.Second))
+	release, err := b.TryAcquire("db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(10*time.Millisecond, release)
+
+	r, err := b.Acquire(context.Background(), "db")
+	if err != nil {
+		t.Fatalf("Acquire = %v, want a slot once it was released", err)
+	}
+	r()
+}
+
+func TestAcquireTimeoutShortestInChainWins(t *testing.T) {
+	parent := New(WithConcurrency("db", 1), WithAcquireTimeout("db", 20*time.Millisecond))
+	child := parent.Child(WithAcquireTimeout("db", time.Hour))
+	release, err := parent.TryAcquire("db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := child.Acquire(ctx, "db"); !errors.Is(err, ErrConcurrencyExceeded) {
+		t.Fatalf("err = %v, want ErrConcurrencyExceeded from the parent's 20ms cap", err)
+	}
+
+	// Other resources are not capped.
+	if wait, ok := child.acquireTimeout("http"); ok {
+		t.Fatalf("acquireTimeout(http) = %v, want none", wait)
+	}
+}

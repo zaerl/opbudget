@@ -41,6 +41,9 @@ All three must be clean before a change is done.
   not from `Context`.
 - **Package-level `Child` adopts the context's deadline** (only tightening). `Budget.Context` never
   mutates the budget: one budget may be attached to many contexts.
+- **A budget's fields other than the counters are immutable after `New`/`Child`** (deadline,
+  limits, concurrency caps, acquire timeouts), so they are read without locks. Compute everything
+  deadline-related (timeout, fraction, reserve) once, in `newBudget`.
 - **No budget means no limits.** Package-level helpers taking a `context.Context` are no-ops when
   the context carries no budget.
 - **Errors match sentinels** (`ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded`) via

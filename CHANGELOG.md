@@ -10,6 +10,10 @@ All notable changes to this module are documented here. The format follows
 
 - `WithName` and `Budget.Name`. The name is included in `Snapshot.Name` and, for the budget that
   rejected a charge, in `LimitError.Name` and its message.
+- `WithReserve`: expire a budget early, keeping time back for work after the operation.
+- `WithTimeoutFraction`: give a child a share of the time its parent (or context) has left.
+- `WithAcquireTimeout`: cap how long `Acquire` waits for a slot; it then returns
+  `ErrConcurrencyExceeded`. The shortest cap in the chain applies.
 
 ### Changed
 
