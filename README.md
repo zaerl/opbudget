@@ -168,8 +168,8 @@ timeout, so one step cannot use up the whole deadline:
 ctx, cancel := opbudget.Child(ctx, opbudget.WithTimeoutFraction(0.25)) // 2s left: 500ms
 ```
 
-It has no effect when nothing above the child has a deadline. A child can therefore never outspend its parent. Charges and
-concurrency slots are taken in the whole chain or not at all.
+It has no effect when nothing above the child has a deadline. A child can therefore never outspend
+its parent. Charges and concurrency slots are taken in the whole chain or not at all.
 
 ### Observability
 
