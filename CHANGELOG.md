@@ -12,6 +12,8 @@ All notable changes to this module are documented here. The format follows
 - `httpbudget` subpackage: `Transport` charges requests, concurrency slots and response body bytes
   for outgoing HTTP requests; `Middleware` gives each incoming request a budget named after its
   route.
+- `WithCancelOnExceed`: a charge rejected by the budget cancels the budget's contexts, with the
+  `*LimitError` as their cause, so the whole operation stops.
 
 ### Changed
 

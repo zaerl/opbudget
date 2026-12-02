@@ -7,6 +7,7 @@
 package opbudget
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"time"
@@ -22,11 +23,19 @@ type Budget struct {
 	limits      map[string]int64
 	conc        map[string]int64 // concurrency limits
 	acquireWait map[string]time.Duration
+	cancelAll   bool            // cancel contexts on any rejected charge
+	cancelOn    map[string]bool // ... or on a rejected charge of these resources
 
 	mu       sync.Mutex
 	used     map[string]int64
 	inFlight map[string]int64
 	waiters  map[string]chan struct{} // closed when a slot of resource is released
+
+	// Set only with WithCancelOnExceed: the contexts handed out by Context,
+	// and the error that cancelled them once a charge was rejected.
+	cancels   map[uint64]context.CancelCauseFunc
+	nextID    uint64
+	cancelErr error
 }
 
 // New creates a root budget. The timeout (if any) starts counting now.
@@ -46,6 +55,7 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 		limits:      make(map[string]int64),
 		conc:        make(map[string]int64),
 		acquireWait: make(map[string]time.Duration),
+		cancelOn:    make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(&c)
@@ -77,6 +87,9 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 		limits:      c.limits,
 		conc:        c.conc,
 		acquireWait: c.acquireWait,
+		cancelAll:   c.cancelAll,
+		cancelOn:    c.cancelOn,
+		cancels:     make(map[uint64]context.CancelCauseFunc),
 		used:        make(map[string]int64),
 		inFlight:    make(map[string]int64),
 		waiters:     make(map[string]chan struct{}),
@@ -89,6 +102,8 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 //
 // The returned error is ErrExpired, or a *LimitError matching
 // ErrLimitExceeded. Consuming a non-positive amount only checks the deadline.
+// If the rejecting budget has WithCancelOnExceed for resource, its contexts
+// are cancelled too.
 func (b *Budget) Consume(resource string, n int64) error {
 	if b.Expired() {
 		return ErrExpired
@@ -97,24 +112,80 @@ func (b *Budget) Consume(resource string, n int64) error {
 		return nil
 	}
 
+	err, cancels := b.consume(resource, n)
+	if err == nil {
+		return nil // not a typed nil *LimitError
+	}
+	for _, cancel := range cancels {
+		cancel(err) // outside the chain locks, which cancelling must not need
+	}
+	return err
+}
+
+// consume charges the chain under its locks. On rejection it returns the
+// error and, if the rejecting budget cancels on exceed, the cancel functions
+// to call once the locks are released.
+func (b *Budget) consume(resource string, n int64) (*LimitError, []context.CancelCauseFunc) {
 	chain := b.chain()
 	defer lockChain(chain)()
 
 	for _, cur := range chain {
 		if limit, ok := cur.limits[resource]; ok && cur.used[resource]+n > limit {
-			return &LimitError{
+			err := &LimitError{
 				Name:      cur.name,
 				Resource:  resource,
 				Limit:     limit,
 				Used:      cur.used[resource],
 				Requested: n,
 			}
+			return err, cur.exceededLocked(resource, err)
 		}
 	}
 	for _, cur := range chain {
 		cur.used[resource] += n
 	}
-	return nil
+	return nil, nil
+}
+
+// exceededLocked records err as the budget's cancel cause, if the budget
+// cancels on exceed for resource and has not been cancelled yet, and returns
+// the cancel functions of its contexts. b.mu must be held.
+func (b *Budget) exceededLocked(resource string, err error) []context.CancelCauseFunc {
+	if !b.cancelAll && !b.cancelOn[resource] || b.cancelErr != nil {
+		return nil
+	}
+	b.cancelErr = err
+	cancels := make([]context.CancelCauseFunc, 0, len(b.cancels))
+	for _, cancel := range b.cancels {
+		cancels = append(cancels, cancel)
+	}
+	clear(b.cancels) // they are cancelled now; nothing left to track
+	return cancels
+}
+
+// register tracks the cancel function of a context handed out by Context, so a
+// rejected charge can cancel it. It returns the function that stops tracking
+// it. Budgets without WithCancelOnExceed track nothing.
+func (b *Budget) register(cancel context.CancelCauseFunc) (unregister func()) {
+	if !b.cancelAll && len(b.cancelOn) == 0 {
+		return func() {}
+	}
+	b.mu.Lock()
+	if err := b.cancelErr; err != nil {
+		b.mu.Unlock()
+		cancel(err)
+		return func() {}
+	}
+	id := b.nextID
+	b.nextID++
+	b.cancels[id] = cancel
+	b.mu.Unlock()
+
+	return func() {
+		b.mu.Lock()
+		delete(b.cancels, id)
+		b.mu.Unlock()
+	}
 }
 
 // Used returns how much of resource has been consumed in b (including its

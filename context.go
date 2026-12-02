@@ -9,17 +9,31 @@ type ctxKey struct{}
 // (see context.Cause). If parent's own deadline comes first (or at the same
 // time), parent's deadline and cause apply instead. b itself is not changed:
 // use the package-level Child to get a budget that adopts parent's deadline.
-// Always call cancel to release resources.
+//
+// With WithCancelOnExceed, the context is also cancelled when b rejects a
+// charge, with the *LimitError as its cause. Always call cancel to release
+// resources.
 func (b *Budget) Context(parent context.Context) (ctx context.Context, cancel context.CancelFunc) {
 	ctx = context.WithValue(parent, ctxKey{}, b)
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	unregister := b.register(cancelCause)
+	release := func() {
+		unregister()
+		cancelCause(nil)
+	}
+
 	deadline, ok := b.Deadline()
 	if !ok {
-		return context.WithCancel(ctx)
+		return ctx, release
 	}
 	if pd, ok := parent.Deadline(); ok && !pd.After(deadline) {
-		return context.WithCancel(ctx) // parent expires first, with its own cause
+		return ctx, release // parent expires first, with its own cause
 	}
-	return context.WithDeadlineCause(ctx, deadline, ErrExpired)
+	ctx, stop := context.WithDeadlineCause(ctx, deadline, ErrExpired)
+	return ctx, func() {
+		stop()
+		release()
+	}
 }
 
 // From returns the budget carried by ctx, if any.

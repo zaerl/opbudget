@@ -59,16 +59,16 @@ instrumented code works the same with or without one.
 
 ## Features
 
-| Capability    | API                                                              |
-| ------------- | ---------------------------------------------------------------- |
-| Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`   |
-| Counters      | `Consume`, `Used`, `Reader`                                      |
-| Limits        | `WithLimit`, `ErrLimitExceeded`, `*LimitError`                   |
-| Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire` |
-| Cancellation  | The context from `Budget.Context` is cancelled at the deadline   |
-| Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`          |
-| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`      |
-| HTTP          | `httpbudget.Transport`, `httpbudget.Middleware`                  |
+| Capability    | API                                                                  |
+| ------------- | -------------------------------------------------------------------- |
+| Deadlines     | `WithTimeout`, `WithDeadline`, `WithReserve`, `Budget.Context`       |
+| Counters      | `Consume`, `Used`, `Reader`                                          |
+| Limits        | `WithLimit`, `WithCancelOnExceed`, `ErrLimitExceeded`, `*LimitError` |
+| Concurrency   | `WithConcurrency`, `WithAcquireTimeout`, `Acquire`, `TryAcquire`     |
+| Cancellation  | The context from `Budget.Context` is cancelled at the deadline       |
+| Child budgets | `Budget.Child`, `opbudget.Child`, `WithTimeoutFraction`              |
+| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`          |
+| HTTP          | `httpbudget.Transport`, `httpbudget.Middleware`                      |
 
 ### Deadlines and cancellation
 
@@ -124,6 +124,27 @@ if errors.Is(err, opbudget.ErrLimitExceeded) {
 
 Counters only go up, which makes them a good fit for byte totals too:
 `WithLimit("bytes", 5<<20)` caps the total payload at 5 MB.
+
+By default a rejected charge fails only the call that made it. With `WithCancelOnExceed`, it
+stops the whole operation: the budget's contexts are cancelled with the `*LimitError` as their
+cause, so work that only watches `ctx` stops too.
+
+```go
+budget := opbudget.New(
+	opbudget.WithLimit("sql", 10),
+	opbudget.WithCancelOnExceed("sql"), // no arguments: any limited resource
+)
+ctx, cancel := budget.Context(r.Context())
+defer cancel()
+
+// ... the 11th query is rejected, and then:
+errors.Is(context.Cause(ctx), opbudget.ErrLimitExceeded) // true
+```
+
+Only the budget whose limit rejects the charge decides. If a child's charge breaks its parent's
+limit, the parent's contexts are cancelled when the parent has the option, and contexts derived
+from them (such as the child's, from `opbudget.Child`) go with them. Contexts handed out after
+that start cancelled.
 
 ### Concurrency
 
@@ -243,7 +264,8 @@ mux.Handle("POST /api/checkout", httpbudget.Middleware(checkout,
 | `ErrConcurrencyExceeded` | `TryAcquire` found no free slot, or an `Acquire` wait set by `WithAcquireTimeout` ran out |
 
 If the context is cancelled for another reason, `Consume` and `Acquire` return
-`context.Cause(ctx)`.
+`context.Cause(ctx)`. With `WithCancelOnExceed`, that cause is the `*LimitError` that stopped the
+operation, so it still matches `ErrLimitExceeded`.
 
 ## Concurrency safety
 

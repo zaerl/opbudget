@@ -15,6 +15,8 @@ type config struct {
 	limits      map[string]int64
 	conc        map[string]int64
 	acquireWait map[string]time.Duration
+	cancelAll   bool            // WithCancelOnExceed with no resources
+	cancelOn    map[string]bool // WithCancelOnExceed resources
 }
 
 // WithTimeout sets the budget's deadline to now + d, measured when the budget
@@ -71,6 +73,29 @@ func WithTimeoutFraction(f float64) Option {
 	return func(c *config) {
 		if f > 0 && f < 1 {
 			c.fraction = f
+		}
+	}
+}
+
+// WithCancelOnExceed makes a rejected charge stop the whole operation, not
+// just the call that made it. When this budget rejects a charge on one of
+// resources (or on any resource, if none are given), every context returned by
+// its Context method is cancelled with the *LimitError as its cause (see
+// context.Cause), and so is every context derived from them, including those
+// of child budgets made with the package-level Child. Contexts the budget
+// hands out afterwards are cancelled from the start.
+//
+// Only the budget whose limit rejects the charge decides: a child's charge
+// that breaks its parent's limit cancels the parent's contexts if the parent
+// has this option, whatever the child's options say. Calling it more than once
+// adds to the list.
+func WithCancelOnExceed(resources ...string) Option {
+	return func(c *config) {
+		if len(resources) == 0 {
+			c.cancelAll = true
+		}
+		for _, r := range resources {
+			c.cancelOn[r] = true
 		}
 	}
 }
