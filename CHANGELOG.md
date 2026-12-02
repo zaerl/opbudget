@@ -8,6 +8,14 @@ All notable changes to this module are documented here. The format follows
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [0.2.0] - 2026-12-02
+
+### Added
+
 - `WithName` and `Budget.Name`. The name is included in `Snapshot.Name` and, for the budget that
   rejected a charge, in `LimitError.Name` and its message.
 - `WithReserve`: expire a budget early, keeping time back for work after the operation.
@@ -37,5 +45,6 @@ First release.
 - Sentinel errors `ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded` and `*LimitError`.
 - `Version` constant.
 
-[Unreleased]: https://github.com/zaerl/opbudget/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/zaerl/opbudget/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/zaerl/opbudget/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zaerl/opbudget/releases/tag/v0.1.0
