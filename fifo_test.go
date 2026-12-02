@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -17,153 +18,160 @@ func queued(b *Budget, resource string) int {
 	return len(b.queues[resource])
 }
 
-// waitQueued waits until n callers are queued in b for resource.
+// waitQueued waits until every goroutine in the synctest bubble is blocked,
+// then checks that n callers are queued in b for resource. Because nothing can
+// still be on its way into the queue, the check is exact, not a poll.
 func waitQueued(t *testing.T, b *Budget, resource string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for queued(b, resource) != n {
-		if time.Now().After(deadline) {
-			t.Fatalf("queued = %d, want %d", queued(b, resource), n)
-		}
-		time.Sleep(time.Millisecond)
+	synctest.Wait()
+	if got := queued(b, resource); got != n {
+		t.Fatalf("queued = %d, want %d", got, n)
 	}
 }
 
 func TestAcquireIsFirstComeFirstServed(t *testing.T) {
-	const n = 20
-	b := New(WithConcurrency("db", 1))
-	hold, err := b.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var (
-		mu    sync.Mutex
-		order []int
-		wg    sync.WaitGroup
-	)
-	for i := range n {
-		wg.Go(func() {
-			release, err := b.Acquire(context.Background(), "db")
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			mu.Lock()
-			order = append(order, i)
-			mu.Unlock()
-			release()
-		})
-		waitQueued(t, b, "db", i+1) // start the next one only once this one waits
-	}
-
-	hold()
-	wg.Wait()
-	for i, got := range order {
-		if got != i {
-			t.Fatalf("slots were granted in order %v, want 0..%d", order, n-1)
+	synctest.Test(t, func(t *testing.T) {
+		const n = 20
+		b := New(WithConcurrency("db", 1))
+		hold, err := b.TryAcquire("db")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+
+		var (
+			mu    sync.Mutex
+			order []int
+			wg    sync.WaitGroup
+		)
+		for i := range n {
+			wg.Go(func() {
+				release, err := b.Acquire(context.Background(), "db")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				order = append(order, i)
+				mu.Unlock()
+				release()
+			})
+			waitQueued(t, b, "db", i+1) // start the next one only once this one waits
+		}
+
+		hold()
+		wg.Wait()
+		for i, got := range order {
+			if got != i {
+				t.Fatalf("slots were granted in order %v, want 0..%d", order, n-1)
+			}
+		}
+	})
 }
 
 func TestAcquireFullChildDoesNotBlockSibling(t *testing.T) {
-	parent := New(WithConcurrency("db", 2))
-	a := parent.Child(WithConcurrency("db", 1))
-	sibling := parent.Child()
+	synctest.Test(t, func(t *testing.T) {
+		parent := New(WithConcurrency("db", 2))
+		a := parent.Child(WithConcurrency("db", 1))
+		sibling := parent.Child()
 
-	holdA, err := a.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holdA()
+		holdA, err := a.TryAcquire("db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holdA()
 
-	// a is full: its next caller waits in a's queue, not the parent's.
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := a.Acquire(ctx, "db")
-		done <- err
-	}()
-	waitQueued(t, a, "db", 1)
-	if queued(parent, "db") != 0 {
-		t.Fatal("a caller blocked by its own budget was queued in the parent")
-	}
+		// a is full: its next caller waits in a's queue, not the parent's.
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.Acquire(ctx, "db")
+			done <- err
+		}()
+		waitQueued(t, a, "db", 1)
+		if queued(parent, "db") != 0 {
+			t.Fatal("a caller blocked by its own budget was queued in the parent")
+		}
 
-	// The parent still has a free slot, so the sibling gets it at once.
-	release, err := sibling.TryAcquire("db")
-	if err != nil {
-		t.Fatalf("sibling TryAcquire = %v, want a slot", err)
-	}
-	release()
+		// The parent still has a free slot, so the sibling gets it at once.
+		release, err := sibling.TryAcquire("db")
+		if err != nil {
+			t.Fatalf("sibling TryAcquire = %v, want a slot", err)
+		}
+		release()
 
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("waiter err = %v, want context.Canceled", err)
-	}
-	if queued(a, "db") != 0 {
-		t.Fatal("a caller that gave up stayed in the queue")
-	}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiter err = %v, want context.Canceled", err)
+		}
+		if queued(a, "db") != 0 {
+			t.Fatal("a caller that gave up stayed in the queue")
+		}
+	})
 }
 
 func TestTryAcquireDoesNotJumpQueue(t *testing.T) {
-	b := New(WithConcurrency("db", 1))
-	hold, err := b.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := make(chan func(), 1)
-	go func() {
-		release, err := b.Acquire(context.Background(), "db")
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 1))
+		hold, err := b.TryAcquire("db")
 		if err != nil {
-			t.Error(err)
+			t.Fatal(err)
 		}
-		got <- release
-	}()
-	waitQueued(t, b, "db", 1)
 
-	// The slot is free now, but it belongs to the waiter.
-	hold()
-	if _, err := b.TryAcquire("db"); !errors.Is(err, ErrConcurrencyExceeded) {
-		t.Fatalf("TryAcquire = %v, want ErrConcurrencyExceeded while someone waits", err)
-	}
-	(<-got)()
-	if b.InFlight("db") != 0 || queued(b, "db") != 0 {
-		t.Fatalf("InFlight = %d, queued = %d; want 0, 0", b.InFlight("db"), queued(b, "db"))
-	}
+		got := make(chan func(), 1)
+		go func() {
+			release, err := b.Acquire(context.Background(), "db")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- release
+		}()
+		waitQueued(t, b, "db", 1)
+
+		// The slot is free now, but it belongs to the waiter.
+		hold()
+		if _, err := b.TryAcquire("db"); !errors.Is(err, ErrConcurrencyExceeded) {
+			t.Fatalf("TryAcquire = %v, want ErrConcurrencyExceeded while someone waits", err)
+		}
+		(<-got)()
+		if b.InFlight("db") != 0 || queued(b, "db") != 0 {
+			t.Fatalf("InFlight = %d, queued = %d; want 0, 0", b.InFlight("db"), queued(b, "db"))
+		}
+	})
 }
 
 func TestAcquireGivingUpLeavesQueue(t *testing.T) {
-	b := New(WithConcurrency("db", 1))
-	hold, err := b.TryAcquire("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() {
-		_, err := b.Acquire(ctx, "db")
-		first <- err
-	}()
-	waitQueued(t, b, "db", 1)
-
-	second := make(chan func(), 1)
-	go func() {
-		release, err := b.Acquire(context.Background(), "db")
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithConcurrency("db", 1))
+		hold, err := b.TryAcquire("db")
 		if err != nil {
-			t.Error(err)
+			t.Fatal(err)
 		}
-		second <- release
-	}()
-	waitQueued(t, b, "db", 2)
 
-	cancel()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("first waiter err = %v, want context.Canceled", err)
-	}
-	hold()
-	(<-second)() // the second waiter gets the slot the first gave up
+		ctx, cancel := context.WithCancel(context.Background())
+		first := make(chan error, 1)
+		go func() {
+			_, err := b.Acquire(ctx, "db")
+			first <- err
+		}()
+		waitQueued(t, b, "db", 1)
+
+		second := make(chan func(), 1)
+		go func() {
+			release, err := b.Acquire(context.Background(), "db")
+			if err != nil {
+				t.Error(err)
+			}
+			second <- release
+		}()
+		waitQueued(t, b, "db", 2)
+
+		cancel()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatalf("first waiter err = %v, want context.Canceled", err)
+		}
+		hold()
+		(<-second)() // the second waiter gets the slot the first gave up
+	})
 }
 
 func TestWakeUpIsPassedOn(t *testing.T) {

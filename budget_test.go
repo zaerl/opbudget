@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -108,17 +109,23 @@ func TestExpired(t *testing.T) {
 }
 
 func TestContextDeadlineCause(t *testing.T) {
-	b := New(WithTimeout(10 * time.Millisecond))
-	ctx, cancel := b.Context(context.Background())
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		b := New(WithTimeout(10 * time.Second))
+		ctx, cancel := b.Context(context.Background())
+		defer cancel()
 
-	<-ctx.Done()
-	if cause := context.Cause(ctx); !errors.Is(cause, ErrExpired) {
-		t.Fatalf("cause = %v, want ErrExpired", cause)
-	}
-	if err := Consume(ctx, "http", 1); !errors.Is(err, ErrExpired) {
-		t.Fatalf("Consume on expired ctx = %v, want ErrExpired", err)
-	}
+		start := time.Now()
+		<-ctx.Done()
+		if waited := time.Since(start); waited != 10*time.Second {
+			t.Fatalf("context done after %v, want exactly 10s", waited)
+		}
+		if cause := context.Cause(ctx); !errors.Is(cause, ErrExpired) {
+			t.Fatalf("cause = %v, want ErrExpired", cause)
+		}
+		if err := Consume(ctx, "http", 1); !errors.Is(err, ErrExpired) {
+			t.Fatalf("Consume on expired ctx = %v, want ErrExpired", err)
+		}
+	})
 }
 
 func TestContextHelpers(t *testing.T) {
@@ -249,23 +256,27 @@ func TestChildDoesNotWriteIntoOptsArray(t *testing.T) {
 }
 
 func TestContextKeepsParentCauseWhenParentExpiresFirst(t *testing.T) {
-	parentCtx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
+	// Without synctest the two timers (parent's and budget's) could fire in
+	// either order; this checks the cause no longer depends on that.
+	synctest.Test(t, func(t *testing.T) {
+		parentCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
-	ctx, childCancel := Child(parentCtx) // budget deadline == parent's deadline
-	defer childCancel()
-	<-ctx.Done()
+		ctx, childCancel := Child(parentCtx) // budget deadline == parent's deadline
+		defer childCancel()
+		<-ctx.Done()
 
-	if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
-		t.Fatalf("cause = %v, want context.DeadlineExceeded", cause)
-	}
-	b, _ := From(ctx)
-	if !b.Expired() {
-		t.Fatal("budget does not report the context's deadline as expired")
-	}
-	if left, ok := b.TimeLeft(); !ok || left != 0 {
-		t.Fatalf("TimeLeft = %v, %v; want 0, true", left, ok)
-	}
+		if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
+			t.Fatalf("cause = %v, want context.DeadlineExceeded", cause)
+		}
+		b, _ := From(ctx)
+		if !b.Expired() {
+			t.Fatal("budget does not report the context's deadline as expired")
+		}
+		if left, ok := b.TimeLeft(); !ok || left != 0 {
+			t.Fatalf("TimeLeft = %v, %v; want 0, true", left, ok)
+		}
+	})
 }
 
 func TestWithName(t *testing.T) {
