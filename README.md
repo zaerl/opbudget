@@ -165,3 +165,14 @@ If the context is cancelled for another reason, `Consume` and `Acquire` return
 ## Concurrency safety
 
 A `Budget` is safe for concurrent use by multiple goroutines.
+
+## Versioning
+
+opbudget follows [Semantic Versioning](https://semver.org/). Releases are git tags (`v0.1.0`),
+and the `opbudget.Version` constant holds the current version without the `v`. While the major
+version is 0, minor releases may change the API. See [CHANGELOG.md](CHANGELOG.md) for what each
+release changed.
+
+```bash
+go get github.com/zaerl/opbudget@v0.1.0
+```

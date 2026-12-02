@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this module are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the module uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+First release.
+
+### Added
+
+- `Budget` with a shared deadline (`WithTimeout`), named counters with limits (`WithLimit`) and
+  concurrency caps (`WithConcurrency`).
+- Child budgets that charge their ancestors all-or-nothing.
+- `context.Context` integration: `Budget.Context`, `From`, and package-level `Consume`, `Acquire`
+  and `Child`.
+- Observability methods and `Snapshot`.
+- Sentinel errors `ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded` and `*LimitError`.
+- `Version` constant.
+
+[Unreleased]: https://github.com/zaerl/opbudget/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/zaerl/opbudget/releases/tag/v0.1.0
