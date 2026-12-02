@@ -67,7 +67,7 @@ instrumented code works the same with or without one.
 | Concurrency   | `WithConcurrency`, `Acquire`, `TryAcquire`                     |
 | Cancellation  | The context from `Budget.Context` is cancelled at the deadline |
 | Child budgets | `Budget.Child`, `opbudget.Child`                               |
-| Observability | `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`                |
+| Observability | `WithName`, `Remaining`, `InFlight`, `TimeLeft`, `Snapshot`    |
 
 ### Deadlines and cancellation
 
@@ -82,7 +82,13 @@ as its cause:
 errors.Is(context.Cause(ctx), opbudget.ErrExpired) // true
 ```
 
-Always call the returned `cancel`, as with `context.WithTimeout`.
+Always call the returned `cancel`, as with `context.WithTimeout`. If the parent context has an
+earlier deadline (or the same one), that deadline and its cause apply instead.
+
+`opbudget.Child` adopts the deadline of the context it is given, so a budget created inside a
+handler whose request already has a deadline reports it through `TimeLeft` and `Expired`. An
+earlier deadline from `WithTimeout` or `WithDeadline` still wins. `Budget.Context` never changes
+the budget itself, because one budget can be attached to several contexts.
 
 ### Counters and limits
 
@@ -136,20 +142,25 @@ err := shipping.Quote(ctx, order)
 ```
 
 Everything a child spends also counts against its parents, and a child's deadline is the earliest
-of its own and its parents'. A child can therefore never outspend its parent. Charges and
+of its own, its parents' and (for `opbudget.Child`) the context's. A child can therefore never outspend its parent. Charges and
 concurrency slots are taken in the whole chain or not at all.
 
 ### Observability
 
 ```go
+budget.Name()            // label set with WithName
 budget.Used("http")      // consumed so far, including children
 budget.Remaining("http") // what is left, taking parent limits into account
 budget.InFlight("db")    // operations currently holding a slot
 budget.TimeLeft()        // time until the deadline
-budget.Snapshot()        // copy of creation time, deadline, limits, usage and in-flight counts
+budget.Snapshot()        // copy of name, creation time, deadline, limits, usage and in-flight counts
 ```
 
 `Snapshot` is handy for logging or exporting metrics at the end of an operation.
+
+`WithName("checkout")` labels a budget. The name appears in `Snapshot` and in the `*LimitError`
+of the budget that rejected a charge (`le.Name`, and `... in budget "checkout" ...` in the
+message), which tells you which level of a budget tree said no. Children do not inherit it.
 
 ## Errors
 

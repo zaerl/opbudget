@@ -6,6 +6,18 @@ All notable changes to this module are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `WithName` and `Budget.Name`. The name is included in `Snapshot.Name` and, for the budget that
+  rejected a charge, in `LimitError.Name` and its message.
+
+### Changed
+
+- `opbudget.Child` caps the new budget's deadline at the context's deadline, so `TimeLeft`,
+  `Expired` and `Snapshot` agree with the context.
+- `Budget.Context` keeps the parent context's deadline and cause when the parent expires no later
+  than the budget, instead of racing two timers that fire together.
+
 ## [0.1.0] - 2026-12-02
 
 First release.

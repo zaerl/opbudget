@@ -15,6 +15,7 @@ import (
 // Budget tracks resource consumption for a single operation. It is safe for
 // concurrent use.
 type Budget struct {
+	name      string
 	parent    *Budget
 	createdAt time.Time
 	deadline  time.Time // zero means no deadline
@@ -55,6 +56,7 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 	}
 
 	return &Budget{
+		name:      c.name,
 		parent:    parent,
 		createdAt: now,
 		deadline:  deadline,
@@ -86,6 +88,7 @@ func (b *Budget) Consume(resource string, n int64) error {
 	for _, cur := range chain {
 		if limit, ok := cur.limits[resource]; ok && cur.used[resource]+n > limit {
 			return &LimitError{
+				Name:      cur.name,
 				Resource:  resource,
 				Limit:     limit,
 				Used:      cur.used[resource],
@@ -137,6 +140,11 @@ func (b *Budget) Limit(resource string) (int64, bool) {
 	return limit, ok
 }
 
+// Name returns the name set with WithName, or "" if the budget has none.
+func (b *Budget) Name() string {
+	return b.name
+}
+
 // Deadline returns the budget's deadline. ok is false if it has none.
 func (b *Budget) Deadline() (deadline time.Time, ok bool) {
 	return b.deadline, !b.deadline.IsZero()
@@ -158,6 +166,7 @@ func (b *Budget) Expired() bool {
 
 // Snapshot is a point-in-time view of a budget.
 type Snapshot struct {
+	Name        string           // Set with WithName; empty if the budget has none.
 	CreatedAt   time.Time        // When the budget was created (New or Child).
 	Deadline    time.Time        // Zero if the budget has no deadline.
 	Limits      map[string]int64 // Limits set by this budget.
@@ -172,6 +181,7 @@ func (b *Budget) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return Snapshot{
+		Name:        b.name,
 		CreatedAt:   b.createdAt,
 		Deadline:    b.deadline,
 		Limits:      maps.Clone(b.limits),

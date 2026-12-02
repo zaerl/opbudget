@@ -21,6 +21,7 @@ var (
 // LimitError describes a rejected consumption. It matches ErrLimitExceeded
 // with errors.Is.
 type LimitError struct {
+	Name      string // Name of the budget that rejected the request (see WithName); may be empty.
 	Resource  string // Resource that was being consumed.
 	Limit     int64  // Limit of the budget that rejected the request.
 	Used      int64  // Amount already consumed in that budget.
@@ -28,6 +29,10 @@ type LimitError struct {
 }
 
 func (e *LimitError) Error() string {
+	if e.Name != "" {
+		return fmt.Sprintf("opbudget: limit exceeded for %q in budget %q: used %d + requested %d > limit %d",
+			e.Resource, e.Name, e.Used, e.Requested, e.Limit)
+	}
 	return fmt.Sprintf("opbudget: limit exceeded for %q: used %d + requested %d > limit %d",
 		e.Resource, e.Used, e.Requested, e.Limit)
 }

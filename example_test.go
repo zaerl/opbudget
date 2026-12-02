@@ -57,3 +57,29 @@ func ExampleBudget_Acquire() {
 	// Output:
 	// db in flight: 1
 }
+
+func ExampleWithName() {
+	budget := opbudget.New(
+		opbudget.WithName("checkout"),
+		opbudget.WithLimit("http", 1),
+	)
+	_ = budget.Consume("http", 1)
+	fmt.Println(budget.Consume("http", 1))
+	// Output:
+	// opbudget: limit exceeded for "http" in budget "checkout": used 1 + requested 1 > limit 1
+}
+
+func ExampleChild() {
+	// A caller-imposed deadline, e.g. from an incoming request.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	ctx, cancelBudget := opbudget.Child(ctx, opbudget.WithLimit("http", 5))
+	defer cancelBudget()
+
+	budget, _ := opbudget.From(ctx)
+	_, hasDeadline := budget.Deadline()
+	fmt.Println("budget adopted the context deadline:", hasDeadline)
+	// Output:
+	// budget adopted the context deadline: true
+}

@@ -39,6 +39,8 @@ All three must be clean before a change is done.
 - **Lock order is child first, then parents.** Take chain locks only through `lockChain`.
 - **A child's deadline is never later than its parent's.** `WithTimeout` counts from `New`/`Child`,
   not from `Context`.
+- **Package-level `Child` adopts the context's deadline** (only tightening). `Budget.Context` never
+  mutates the budget: one budget may be attached to many contexts.
 - **No budget means no limits.** Package-level helpers taking a `context.Context` are no-ops when
   the context carries no budget.
 - **Errors match sentinels** (`ErrExpired`, `ErrLimitExceeded`, `ErrConcurrencyExceeded`) via
