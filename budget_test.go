@@ -193,3 +193,102 @@ func TestSnapshotCreatedAt(t *testing.T) {
 		t.Fatalf("child CreatedAt %v before parent's %v", cs.CreatedAt, s.CreatedAt)
 	}
 }
+
+func TestChildAdoptsContextDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	want, _ := ctx.Deadline()
+
+	// No budget in ctx: the new root budget adopts the context's deadline.
+	rootCtx, rootCancel := Child(ctx, WithLimit("http", 1))
+	defer rootCancel()
+	root, _ := From(rootCtx)
+	if got, ok := root.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("root deadline = %v, %v; want %v", got, ok, want)
+	}
+
+	// An earlier deadline from the options still wins.
+	shortCtx, shortCancel := Child(ctx, WithTimeout(time.Minute))
+	defer shortCancel()
+	short, _ := From(shortCtx)
+	if got, _ := short.Deadline(); !got.Before(want) {
+		t.Fatalf("option deadline %v was loosened to the context's %v", got, want)
+	}
+}
+
+func TestChildAdoptsTighterContextDeadlineUnderBudget(t *testing.T) {
+	parent := New(WithTimeout(time.Hour))
+	ctx, cancel := parent.Context(context.Background())
+	defer cancel()
+	ctx, cancel2 := context.WithTimeout(ctx, time.Minute)
+	defer cancel2()
+	want, _ := ctx.Deadline()
+
+	childCtx, childCancel := Child(ctx)
+	defer childCancel()
+	child, _ := From(childCtx)
+	if got, _ := child.Deadline(); !got.Equal(want) {
+		t.Fatalf("child deadline = %v, want context's %v", got, want)
+	}
+	if child == parent {
+		t.Fatal("Child did not create a new budget")
+	}
+}
+
+func TestChildDoesNotWriteIntoOptsArray(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+
+	opts := make([]Option, 1, 4)
+	opts[0] = WithLimit("http", 1)
+	_, childCancel := Child(ctx, opts...)
+	defer childCancel()
+	if opts[:2][1] != nil {
+		t.Fatal("Child appended into the caller's backing array")
+	}
+}
+
+func TestContextKeepsParentCauseWhenParentExpiresFirst(t *testing.T) {
+	parentCtx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+
+	ctx, childCancel := Child(parentCtx) // budget deadline == parent's deadline
+	defer childCancel()
+	<-ctx.Done()
+
+	if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
+		t.Fatalf("cause = %v, want context.DeadlineExceeded", cause)
+	}
+	b, _ := From(ctx)
+	if !b.Expired() {
+		t.Fatal("budget does not report the context's deadline as expired")
+	}
+	if left, ok := b.TimeLeft(); !ok || left != 0 {
+		t.Fatalf("TimeLeft = %v, %v; want 0, true", left, ok)
+	}
+}
+
+func TestWithName(t *testing.T) {
+	root := New(WithName("checkout"), WithLimit("http", 1))
+	child := root.Child()
+
+	if root.Name() != "checkout" || root.Snapshot().Name != "checkout" {
+		t.Fatalf("Name = %q, Snapshot.Name = %q; want checkout", root.Name(), root.Snapshot().Name)
+	}
+	if child.Name() != "" {
+		t.Fatalf("child inherited name %q", child.Name())
+	}
+
+	if err := child.Consume("http", 2); err != nil {
+		var le *LimitError
+		if !errors.As(err, &le) || le.Name != "checkout" {
+			t.Fatalf("LimitError = %+v, want Name checkout", le)
+		}
+		want := `opbudget: limit exceeded for "http" in budget "checkout": used 0 + requested 2 > limit 1`
+		if err.Error() != want {
+			t.Fatalf("Error() = %q, want %q", err.Error(), want)
+		}
+	} else {
+		t.Fatal("consume over the root limit succeeded")
+	}
+}

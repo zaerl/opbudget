@@ -6,6 +6,7 @@ import "time"
 type Option func(*config)
 
 type config struct {
+	name     string
 	timeout  time.Duration
 	deadline time.Time
 	limits   map[string]int64
@@ -26,6 +27,19 @@ func WithTimeout(d time.Duration) Option {
 // and WithDeadline are given, the earliest one wins.
 func WithDeadline(t time.Time) Option {
 	return func(c *config) { c.deadline = t }
+}
+
+// WithName labels the budget. The name shows up in Budget.Name, Snapshot and
+// in a *LimitError raised by this budget, which helps tell budgets apart in
+// logs. Children do not inherit it.
+func WithName(name string) Option {
+	return func(c *config) { c.name = name }
+}
+
+// capDeadline tightens the deadline to t without loosening any deadline set by
+// the other options. Callers apply it after the user's options.
+func capDeadline(t time.Time) Option {
+	return func(c *config) { c.deadline = earliest(c.deadline, t) }
 }
 
 // WithLimit caps the total amount of resource that can be consumed. A negative

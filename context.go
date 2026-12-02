@@ -6,13 +6,20 @@ type ctxKey struct{}
 
 // Context returns a copy of parent that carries b. If b has a deadline, the
 // returned context is cancelled when it passes, with ErrExpired as its cause
-// (see context.Cause). Always call cancel to release resources.
+// (see context.Cause). If parent's own deadline comes first (or at the same
+// time), parent's deadline and cause apply instead. b itself is not changed:
+// use the package-level Child to get a budget that adopts parent's deadline.
+// Always call cancel to release resources.
 func (b *Budget) Context(parent context.Context) (ctx context.Context, cancel context.CancelFunc) {
 	ctx = context.WithValue(parent, ctxKey{}, b)
-	if deadline, ok := b.Deadline(); ok {
-		return context.WithDeadlineCause(ctx, deadline, ErrExpired)
+	deadline, ok := b.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
 	}
-	return context.WithCancel(ctx)
+	if pd, ok := parent.Deadline(); ok && !pd.After(deadline) {
+		return context.WithCancel(ctx) // parent expires first, with its own cause
+	}
+	return context.WithDeadlineCause(ctx, deadline, ErrExpired)
 }
 
 // From returns the budget carried by ctx, if any.
@@ -50,8 +57,13 @@ func Acquire(ctx context.Context, resource string) (release func(), err error) {
 }
 
 // Child derives a child of the budget carried by ctx (or a new root budget if
-// there is none) and returns a context carrying it.
+// there is none) and returns a context carrying it. If ctx has a deadline, the
+// new budget's deadline is capped by it, so Budget.TimeLeft and Budget.Expired
+// agree with the context.
 func Child(ctx context.Context, opts ...Option) (context.Context, context.CancelFunc) {
+	if d, ok := ctx.Deadline(); ok {
+		opts = append(opts[:len(opts):len(opts)], capDeadline(d))
+	}
 	var b *Budget
 	if parent, ok := From(ctx); ok {
 		b = parent.Child(opts...)
