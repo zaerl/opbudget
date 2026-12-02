@@ -50,6 +50,8 @@ All three must be clean before a change is done.
   release wakes only the head of each queue in its chain; a woken caller that cannot use the slot,
   or that gives up, must wake the next one (`leaveLocked`). Never grant a slot across chains under
   the wrong locks: woken callers retry under their own chain's locks.
+- **Observers run outside every lock,** on the goroutine that triggered the event, and receive
+  events from the budget and all its descendants. Never call `notify` while holding `mu`.
 - **`WithCancelOnExceed`: the rejecting budget decides.** It cancels the contexts its own `Context`
   handed out, with the `*LimitError` as cause. Cancel functions run after the chain locks are
   released, never under them.
@@ -66,6 +68,7 @@ All three must be clean before a change is done.
 - Tests that use unexported state go in `package opbudget`; runnable examples go in
   `example_test.go` (`package opbudget_test`) with an `// Output:` block. Subpackages follow the
   same pattern (`httpbudget/example_test.go`, `package httpbudget_test`).
+- Time-dependent tests use `testing/synctest` (fake time) instead of sleeping, where possible.
 - No license headers in source files: the root `LICENSE` (MIT) covers the whole module.
 
 ## Layout
@@ -81,6 +84,7 @@ written by users too.
 | `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
 | `options.go` | `Option` and the `With*` functions |
 | `reader.go` | `Reader`: an `io.Reader` that charges bytes read |
+| `observer.go` | `WithObserver`, `Event`, `EventKind`, and the `notify` / `expired` helpers |
 | `errors.go` | Sentinel errors and `*LimitError` |
 | `version.go` | `Version` constant (semver, matches the latest `vX.Y.Z` tag) |
 | `httpbudget/` | `Transport` (outgoing requests) and `Middleware` (incoming requests) |

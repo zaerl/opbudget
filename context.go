@@ -47,7 +47,7 @@ func From(ctx context.Context) (*Budget, bool) {
 // with or without one. If ctx is already done, its cause is returned.
 func Consume(ctx context.Context, resource string, n int64) error {
 	if ctx.Err() != nil {
-		return context.Cause(ctx)
+		return doneErr(ctx)
 	}
 	b, ok := From(ctx)
 	if !ok {
@@ -61,7 +61,7 @@ func Consume(ctx context.Context, resource string, n int64) error {
 // release and nil, so instrumented code works the same with or without one.
 func Acquire(ctx context.Context, resource string) (release func(), err error) {
 	if ctx.Err() != nil {
-		return nil, context.Cause(ctx)
+		return nil, doneErr(ctx)
 	}
 	b, ok := From(ctx)
 	if !ok {

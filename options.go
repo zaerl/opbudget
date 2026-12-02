@@ -17,6 +17,7 @@ type config struct {
 	acquireWait map[string]time.Duration
 	cancelAll   bool            // WithCancelOnExceed with no resources
 	cancelOn    map[string]bool // WithCancelOnExceed resources
+	observer    func(Event)
 }
 
 // WithTimeout sets the budget's deadline to now + d, measured when the budget

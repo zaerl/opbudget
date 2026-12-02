@@ -3,6 +3,7 @@ package opbudget
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,23 @@ import (
 // ErrConcurrencyExceeded). A slot is either taken in the whole chain or in
 // none of it.
 func (b *Budget) Acquire(ctx context.Context, resource string) (release func(), err error) {
+	release, waited, err := b.acquire(ctx, resource)
+	if errors.Is(err, ErrExpired) {
+		b.expired()
+	}
+	switch {
+	case waited < 0: // took a slot or failed without waiting
+	case err == nil:
+		b.notify(Event{Kind: AcquireWaited, Budget: b, Resource: resource, Waited: waited})
+	default:
+		b.notify(Event{Kind: AcquireGaveUp, Budget: b, Resource: resource, Err: err, Waited: waited})
+	}
+	return release, err
+}
+
+// acquire does the work of Acquire. waited is how long it waited in a queue,
+// or -1 if it never had to.
+func (b *Budget) acquire(ctx context.Context, resource string) (release func(), waited time.Duration, err error) {
 	var expired <-chan time.Time
 	if left, ok := b.TimeLeft(); ok {
 		t := time.NewTimer(left)
@@ -38,33 +56,43 @@ func (b *Budget) Acquire(ctx context.Context, resource string) (release func(), 
 	}
 
 	var w *waiter // set once Acquire has to wait
+	var start time.Time
+	waitedSoFar := func() time.Duration {
+		if w == nil {
+			return -1
+		}
+		return time.Since(start)
+	}
+	giveUp := func(err error) (func(), time.Duration, error) {
+		b.leave(w, resource)
+		return nil, waitedSoFar(), err
+	}
+
 	for {
 		if b.Expired() {
-			b.leave(w, resource)
-			return nil, ErrExpired
+			return giveUp(ErrExpired)
 		}
 		if ctx.Err() != nil {
-			b.leave(w, resource)
-			return nil, context.Cause(ctx)
+			return giveUp(context.Cause(ctx))
 		}
 
 		release, waitAs := b.tryAcquire(resource, w, true)
 		if release != nil {
-			return release, nil
+			return release, waitedSoFar(), nil
+		}
+		if w == nil {
+			start = time.Now()
 		}
 		w = waitAs
 
 		select {
 		case <-w.ready: // woken at the head of a queue; retry
 		case <-ctx.Done():
-			b.leave(w, resource)
-			return nil, context.Cause(ctx)
+			return giveUp(context.Cause(ctx))
 		case <-expired:
-			b.leave(w, resource)
-			return nil, ErrExpired
+			return giveUp(ErrExpired)
 		case <-gaveUp:
-			b.leave(w, resource)
-			return nil, ErrConcurrencyExceeded
+			return giveUp(ErrConcurrencyExceeded)
 		}
 	}
 }
@@ -86,7 +114,7 @@ func (b *Budget) acquireTimeout(resource string) (wait time.Duration, ok bool) {
 // callers are already waiting in Acquire for one (it never jumps the queue).
 func (b *Budget) TryAcquire(resource string) (release func(), err error) {
 	if b.Expired() {
-		return nil, ErrExpired
+		return nil, b.expired()
 	}
 	if release, _ := b.tryAcquire(resource, nil, false); release != nil {
 		return release, nil
