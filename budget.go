@@ -29,7 +29,7 @@ type Budget struct {
 	mu       sync.Mutex
 	used     map[string]int64
 	inFlight map[string]int64
-	waiters  map[string]chan struct{} // closed when a slot of resource is released
+	queues   map[string][]*waiter // Acquire callers blocked here, in arrival order
 
 	// Set only with WithCancelOnExceed: the contexts handed out by Context,
 	// and the error that cancelled them once a charge was rejected.
@@ -92,7 +92,7 @@ func newBudget(parent *Budget, opts []Option) *Budget {
 		cancels:     make(map[uint64]context.CancelCauseFunc),
 		used:        make(map[string]int64),
 		inFlight:    make(map[string]int64),
-		waiters:     make(map[string]chan struct{}),
+		queues:      make(map[string][]*waiter),
 	}
 }
 

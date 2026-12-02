@@ -17,6 +17,10 @@ All notable changes to this module are documented here. The format follows
 
 ### Changed
 
+- `Acquire` is first come, first served: callers blocked on the same budget get slots in arrival
+  order, and `TryAcquire` no longer takes a slot ahead of waiting callers. A release wakes one
+  waiter instead of all of them.
+
 ### Fixed
 
 ## [0.2.0] - 2026-12-02

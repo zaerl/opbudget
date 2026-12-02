@@ -162,6 +162,11 @@ defer release()
 `Acquire` waits for a free slot. `TryAcquire` never waits and returns `ErrConcurrencyExceeded`
 instead. Calling `release` more than once is safe.
 
+Waiting is first come, first served. Callers blocked on the same budget get slots in the order they
+started waiting, and a later caller, including `TryAcquire`, never takes a slot ahead of them. A
+caller only waits behind others blocked on the same budget, so a child that is full does not hold
+back its siblings while the parent has room. A release wakes one waiter, not all of them.
+
 `WithAcquireTimeout(resource, d)` caps how long `Acquire` waits for a slot, separately from the
 budget's deadline. When the wait runs out, `Acquire` returns `ErrConcurrencyExceeded`. The
 shortest cap set in a budget or its ancestors applies.
