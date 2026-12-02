@@ -64,6 +64,11 @@ Single package at the repository root.
 | `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
 | `options.go` | `Option` and the `With*` functions |
 | `errors.go` | Sentinel errors and `*LimitError` |
+| `version.go` | `Version` constant (semver, matches the latest `vX.Y.Z` tag) |
+
+## Releasing
+- Bump `Version` in `version.go`, move the `[Unreleased]` entries in `CHANGELOG.md` under the new
+  version, then tag the release commit `v<Version>`.
 
 ## Not yet built
 - Fair (FIFO) waiting in `Acquire`: today a release wakes every waiter and one wins.
