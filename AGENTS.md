@@ -55,12 +55,15 @@ All three must be clean before a change is done.
 - Standard library only. Ask before adding a dependency.
 - Every exported identifier needs a doc comment, tests and a README mention.
 - Tests that use unexported state go in `package opbudget`; runnable examples go in
-  `example_test.go` (`package opbudget_test`) with an `// Output:` block.
+  `example_test.go` (`package opbudget_test`) with an `// Output:` block. Subpackages follow the
+  same pattern (`httpbudget/example_test.go`, `package httpbudget_test`).
 - No license headers in source files: the root `LICENSE` (MIT) covers the whole module.
 
 ## Layout
 
-Single package at the repository root.
+The core is a single package at the repository root, with no `net/http` import. Integrations
+live in subpackages that use only the core's public API (no unexported access), so they could be
+written by users too.
 
 | File | Contents |
 | ---- | -------- |
@@ -68,8 +71,10 @@ Single package at the repository root.
 | `concurrency.go` | `Acquire`, `TryAcquire`, `InFlight`, slot release and waiter wake-up |
 | `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
 | `options.go` | `Option` and the `With*` functions |
+| `reader.go` | `Reader`: an `io.Reader` that charges bytes read |
 | `errors.go` | Sentinel errors and `*LimitError` |
 | `version.go` | `Version` constant (semver, matches the latest `vX.Y.Z` tag) |
+| `httpbudget/` | `Transport` (outgoing requests) and `Middleware` (incoming requests) |
 
 ## Releasing
 - Bump `Version` in `version.go`, move the `[Unreleased]` entries in `CHANGELOG.md` under the new

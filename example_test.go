@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/zaerl/opbudget"
@@ -123,4 +125,15 @@ func ExampleWithAcquireTimeout() {
 	fmt.Println(errors.Is(err, opbudget.ErrConcurrencyExceeded))
 	// Output:
 	// true
+}
+
+func ExampleReader() {
+	budget := opbudget.New(opbudget.WithLimit("bytes", 5))
+	ctx, cancel := budget.Context(context.Background())
+	defer cancel()
+
+	data, err := io.ReadAll(opbudget.Reader(ctx, strings.NewReader("hello, world"), "bytes"))
+	fmt.Printf("%q %v\n", data, errors.Is(err, opbudget.ErrLimitExceeded))
+	// Output:
+	// "hello" true
 }
