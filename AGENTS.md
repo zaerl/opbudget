@@ -44,7 +44,12 @@ All three must be clean before a change is done.
 - **A budget's configuration is immutable after `New`/`Child`** (deadline, limits, concurrency
   caps, acquire timeouts, cancel-on-exceed resources), so it is read without locks. Compute
   everything deadline-related (timeout, fraction, reserve) once, in `newBudget`. Mutable state
-  (counters, in-flight slots, waiters, the cancel registry) lives under `mu`.
+  (counters, in-flight slots, wait queues, the cancel registry) lives under `mu`.
+- **`Acquire` is first come, first served.** A blocked caller waits in the queue of exactly one
+  budget: the first in its chain (child first) that is full or has an earlier caller queued. A
+  release wakes only the head of each queue in its chain; a woken caller that cannot use the slot,
+  or that gives up, must wake the next one (`leaveLocked`). Never grant a slot across chains under
+  the wrong locks: woken callers retry under their own chain's locks.
 - **`WithCancelOnExceed`: the rejecting budget decides.** It cancels the contexts its own `Context`
   handed out, with the `*LimitError` as cause. Cancel functions run after the chain locks are
   released, never under them.
@@ -72,7 +77,7 @@ written by users too.
 | File | Contents |
 | ---- | -------- |
 | `budget.go` | Package doc, `Budget`, `New`, `Child`, `Consume`, cancel-on-exceed registry, observability methods, `lockChain` |
-| `concurrency.go` | `Acquire`, `TryAcquire`, `InFlight`, slot release and waiter wake-up |
+| `concurrency.go` | `Acquire`, `TryAcquire`, `InFlight`, FIFO wait queues and wake-up hand-off |
 | `context.go` | `Budget.Context`, `From`, package-level `Consume` / `Acquire` / `Child` |
 | `options.go` | `Option` and the `With*` functions |
 | `reader.go` | `Reader`: an `io.Reader` that charges bytes read |
@@ -83,6 +88,3 @@ written by users too.
 ## Releasing
 - Bump `Version` in `version.go`, move the `[Unreleased]` entries in `CHANGELOG.md` under the new
   version, then tag the release commit `v<Version>`.
-
-## Not yet built
-- Fair (FIFO) waiting in `Acquire`: today a release wakes every waiter and one wins.
